@@ -1,14 +1,20 @@
 """Fetch and verify Traefik's local CrowdSec bouncer plugin source on disk.
 
 The plugin source is derived host state (rebuilt from the pinned GitHub release
-tag) stored under ``data/traefik/plugins-local/`` so Traefik loads it via
-``experimental.localPlugins`` with zero DNS or internet dependency at container
-start, and so the nightly S3 backup (which archives ``upstream/`` and ``proxy/``)
-does not ship a copy of the upstream plugin repository.
+tag) stored under ``data/traefik/plugins-local/`` as immutable release
+directories (``releases/<version>-<digest12>/``) with an atomically switched
+``current`` symlink mounted at ``/plugins-local:ro`` inside Traefik. Traefik
+loads the plugin via ``experimental.localPlugins`` with zero DNS or internet
+dependency at container start, live containers keep their mounted release
+untouched across upgrades or interruptions, and the nightly S3 backup (which
+archives ``upstream/`` and ``proxy/``) does not ship a copy of the upstream
+plugin repository.
 """
 
+import hashlib
 import os
 import re
+import secrets
 import shutil
 import tarfile
 import tempfile
@@ -28,7 +34,10 @@ CROWDSEC_BOUNCER_MODULE_NAME = "github.com/maxlerebourg/crowdsec-bouncer-traefik
 DEFAULT_CROWDSEC_BOUNCER_VERSION = "v1.6.0"
 
 PLUGINS_LOCAL_REL_PATH = Path("data") / "traefik" / "plugins-local"
+RELEASES_DIR_NAME = "releases"
+CURRENT_LINK_NAME = "current"
 VERSION_STAMP_FILENAME = ".bouncer-version"
+RELEASE_STAMP_FILENAME = ".bouncer-release"
 ARCHIVE_URL_TEMPLATE = (
     "https://github.com/maxlerebourg/crowdsec-bouncer-traefik-plugin/archive/refs/tags/{version}.tar.gz"
 )
@@ -70,18 +79,38 @@ def resolve_crowdsec_bouncer_version(
 
 
 def plugins_local_root(base_root: Path | None = None) -> Path:
-    """Return the host directory mounted at /plugins-local inside Traefik."""
+    """Return the host directory holding local plugin releases and the current symlink."""
     return (base_root or root()) / PLUGINS_LOCAL_REL_PATH
 
 
+def plugins_local_releases_dir(base_root: Path | None = None) -> Path:
+    """Return the host directory containing immutable per-release plugin trees."""
+    return plugins_local_root(base_root) / RELEASES_DIR_NAME
+
+
+def plugins_local_current_link(base_root: Path | None = None) -> Path:
+    """Return the symlink mounted at /plugins-local inside Traefik."""
+    return plugins_local_root(base_root) / CURRENT_LINK_NAME
+
+
 def plugin_module_dir(base_root: Path | None = None) -> Path:
-    """Return the host directory holding the CrowdSec bouncer Go module source."""
-    return plugins_local_root(base_root) / "src" / Path(*CROWDSEC_BOUNCER_MODULE_NAME.split("/"))
+    """Return the active CrowdSec bouncer Go module directory via current."""
+    return _module_dir_under(plugins_local_current_link(base_root))
+
+
+def _module_dir_under(release_root: Path) -> Path:
+    """Return the Go module directory inside a given release root."""
+    return release_root / "src" / Path(*CROWDSEC_BOUNCER_MODULE_NAME.split("/"))
 
 
 def version_stamp_path(base_root: Path | None = None) -> Path:
-    """Return the stamp file recording which tagged release is installed on disk."""
-    return plugins_local_root(base_root) / VERSION_STAMP_FILENAME
+    """Return the active version stamp file via current."""
+    return plugins_local_current_link(base_root) / VERSION_STAMP_FILENAME
+
+
+def release_stamp_path(base_root: Path | None = None) -> Path:
+    """Return the active release-id stamp file via current."""
+    return plugins_local_current_link(base_root) / RELEASE_STAMP_FILENAME
 
 
 def _verify_plugin_tree(plugin_dir: Path) -> None:
@@ -115,51 +144,138 @@ def _verify_plugin_tree(plugin_dir: Path) -> None:
         )
 
 
-def is_plugin_installed(version: str, base_root: Path | None = None) -> bool:
-    """Return True when the exact pinned version is verified and present on disk."""
-    stamp = version_stamp_path(base_root)
-    target = plugin_module_dir(base_root)
-    if not stamp.is_file() or not target.is_dir():
-        return False
+def _verify_release_dir(release_dir: Path, expected_version: str | None = None) -> str | None:
+    """Return the release ID when release_dir is a valid immutable release, else None."""
+    v_stamp = release_dir / VERSION_STAMP_FILENAME
+    r_stamp = release_dir / RELEASE_STAMP_FILENAME
+    module_dir = _module_dir_under(release_dir)
+    if not (release_dir.is_dir() and v_stamp.is_file() and r_stamp.is_file() and module_dir.is_dir()):
+        return None
 
     try:
-        recorded = stamp.read_text(encoding="utf-8").strip()
+        recorded_version = v_stamp.read_text(encoding="utf-8").strip()
+        recorded_release = r_stamp.read_text(encoding="utf-8").strip()
+        if not recorded_release or recorded_release != release_dir.name:
+            return None
+        if expected_version is not None and recorded_version != expected_version:
+            return None
+        _verify_plugin_tree(module_dir)
+    except (OSError, RuntimeError, yaml.YAMLError):
+        return None
+
+    return recorded_release
+
+
+def current_plugin_release_id(base_root: Path | None = None) -> str | None:
+    """Return the verified release ID currently pointed to by current, or None."""
+    current_link = plugins_local_current_link(base_root)
+    if not current_link.is_symlink():
+        return None
+
+    releases_root = plugins_local_releases_dir(base_root).resolve()
+    try:
+        resolved = current_link.resolve(strict=True)
+    except OSError:
+        return None
+
+    if resolved.parent != releases_root:
+        return None
+
+    return _verify_release_dir(resolved)
+
+
+def is_plugin_installed(version: str, base_root: Path | None = None) -> bool:
+    """Return True when current points to a verified immutable release matching version."""
+    current_link = plugins_local_current_link(base_root)
+    if not current_link.is_symlink():
+        return False
+
+    releases_root = plugins_local_releases_dir(base_root).resolve()
+    try:
+        resolved = current_link.resolve(strict=True)
     except OSError:
         return False
 
-    if recorded != version:
+    if resolved.parent != releases_root:
         return False
 
-    try:
-        _verify_plugin_tree(target)
-    except (OSError, RuntimeError, yaml.YAMLError):
-        return False
-
-    return True
+    return _verify_release_dir(resolved, expected_version=version) is not None
 
 
-def _validate_tar_member(member: tarfile.TarInfo, dest_resolved: Path) -> None:
-    """Reject archive members that escape dest_dir or create unsafe special files."""
-    if member.isdev() or member.isfifo():
-        raise RuntimeError(f"Refusing special file in plugin archive: {member.name}")
+def _safe_member_parts(member: tarfile.TarInfo) -> tuple[str, ...]:
+    """Validate an archive member type and path, returning clean relative path segments."""
+    if not (member.isreg() or member.isdir()):
+        raise RuntimeError(
+            f"Refusing unsupported member type in plugin archive (only regular files and directories allowed): "
+            f"{member.name}"
+        )
 
-    member_path = Path(member.name)
-    if member_path.is_absolute() or ".." in member_path.parts:
-        raise RuntimeError(f"Refusing unsafe path in plugin archive: {member.name}")
+    raw_name = member.name
+    if "\x00" in raw_name or "\\" in raw_name or raw_name.startswith("/"):
+        raise RuntimeError(f"Refusing unsafe path in plugin archive: {raw_name!r}")
 
-    resolved_target = (dest_resolved / member_path).resolve()
-    if resolved_target != dest_resolved and dest_resolved not in resolved_target.parents:
-        raise RuntimeError(f"Refusing path traversal in plugin archive: {member.name}")
+    parts: list[str] = []
+    for segment in raw_name.split("/"):
+        if segment in ("", "."):
+            continue
+        if segment == "..":
+            raise RuntimeError(f"Refusing path traversal in plugin archive: {raw_name!r}")
+        parts.append(segment)
 
-    if member.issym() or member.islnk():
-        link_base = resolved_target.parent if member.issym() else dest_resolved
-        link_target = (link_base / member.linkname).resolve()
-        if link_target != dest_resolved and dest_resolved not in link_target.parents:
-            raise RuntimeError(f"Refusing escaping link in plugin archive: {member.name} -> {member.linkname}")
+    if not parts:
+        raise RuntimeError(f"Refusing empty path in plugin archive: {raw_name!r}")
+
+    return tuple(parts)
+
+
+def _assert_no_symlinks_under(target: Path, dest_resolved: Path) -> None:
+    """Ensure target and every ancestor up to dest_resolved is not a symlink and stays inside dest_resolved."""
+    current = target
+    while True:
+        if current.is_symlink():
+            raise RuntimeError(f"Refusing symlink component during plugin extraction: {current}")
+        if current == dest_resolved:
+            break
+        if dest_resolved not in current.parents:
+            raise RuntimeError(f"Refusing escaped path during plugin extraction: {target}")
+        current = current.parent
+
+
+def _extract_validated_member(
+    archive: tarfile.TarFile,
+    member: tarfile.TarInfo,
+    parts: tuple[str, ...],
+    dest_resolved: Path,
+) -> None:
+    """Extract one validated regular file or directory into dest_resolved."""
+    target = dest_resolved.joinpath(*parts)
+    _assert_no_symlinks_under(target, dest_resolved)
+
+    if member.isdir():
+        target.mkdir(parents=True, exist_ok=True)
+        os.chmod(target, 0o755)
+        return
+
+    target.parent.mkdir(parents=True, exist_ok=True)
+    _assert_no_symlinks_under(target.parent, dest_resolved)
+    if target.exists() and target.is_dir():
+        raise RuntimeError(f"Plugin archive member collides with directory: {member.name}")
+
+    extracted_stream = archive.extractfile(member)
+    if extracted_stream is None:
+        raise RuntimeError(f"Could not read regular file from plugin archive: {member.name}")
+    with extracted_stream, open(target, "wb") as out_handle:
+        shutil.copyfileobj(extracted_stream, out_handle, length=DOWNLOAD_CHUNK_BYTES)
+    os.chmod(target, 0o755 if (member.mode & 0o100) else 0o644)
 
 
 def _safe_extract_tarball(archive_path: Path, dest_dir: Path, expected_version: str) -> Path:
-    """Safely extract a GitHub tag archive and return its single top-level directory."""
+    """Safely extract regular files and directories from a GitHub tag archive.
+
+    Extracts member-by-member without invoking ``tarfile.extractall`` so that
+    archive extraction stays immune to symlink/hardlink chains and legacy
+    fully-trusted tar defaults across all Python 3.11+ versions.
+    """
     dest_resolved = dest_dir.resolve()
     try:
         with tarfile.open(archive_path, "r:gz") as archive:
@@ -167,12 +283,8 @@ def _safe_extract_tarball(archive_path: Path, dest_dir: Path, expected_version: 
             if not members:
                 raise RuntimeError("Plugin archive is empty")
 
-            top_levels: set[str] = set()
-            for member in members:
-                _validate_tar_member(member, dest_resolved)
-                parts = Path(member.name).parts
-                if parts:
-                    top_levels.add(parts[0])
+            validated_members = [(member, _safe_member_parts(member)) for member in members]
+            top_levels = {parts[0] for _, parts in validated_members}
 
             if len(top_levels) != 1:
                 raise RuntimeError(f"Expected one top-level directory in plugin archive, found: {sorted(top_levels)}")
@@ -187,7 +299,8 @@ def _safe_extract_tarball(archive_path: Path, dest_dir: Path, expected_version: 
                     f"Plugin archive root directory {top_dir_name!r} does not match pinned tag {expected_version!r}"
                 )
 
-            archive.extractall(dest_resolved, members=members)
+            for member, parts in validated_members:
+                _extract_validated_member(archive, member, parts, dest_resolved)
     except tarfile.TarError as exc:
         raise RuntimeError(f"Failed to extract plugin archive for {expected_version}: {exc}") from exc
 
@@ -197,57 +310,63 @@ def _safe_extract_tarball(archive_path: Path, dest_dir: Path, expected_version: 
     return extracted_dir
 
 
-def _download_archive(url: str, dest_file: Path) -> None:
-    """Download the tagged source tarball to dest_file."""
+def _download_archive(url: str, dest_file: Path) -> str:
+    """Download the tagged source tarball to dest_file and return its 12-char SHA-256 digest."""
+    digest = hashlib.sha256()
     try:
         with requests.get(url, timeout=DOWNLOAD_TIMEOUT_SECONDS, stream=True) as response:
             response.raise_for_status()
             with open(dest_file, "wb") as handle:
                 for chunk in response.iter_content(chunk_size=DOWNLOAD_CHUNK_BYTES):
                     if chunk:
+                        digest.update(chunk)
                         handle.write(chunk)
     except requests.RequestException as exc:
         raise RuntimeError(f"Failed to download CrowdSec bouncer plugin from {url}: {exc}") from exc
+    return digest.hexdigest()[:12]
 
 
-def _write_version_stamp_atomic(stamp_path: Path, version: str) -> None:
-    """Atomically write the installed version stamp."""
-    fd, tmp_name = tempfile.mkstemp(prefix=".bouncer-version.", dir=stamp_path.parent)
-    tmp_path = Path(tmp_name)
+def _atomic_switch_current_symlink(local_root: Path, release_id: str) -> None:
+    """Atomically replace data/traefik/plugins-local/current with a relative symlink to releases/<release_id>."""
+    current_link = local_root / CURRENT_LINK_NAME
+    if current_link.exists() and not current_link.is_symlink():
+        raise RuntimeError(
+            f"Refusing to overwrite non-symlink path {current_link}; "
+            "remove it manually before installing the CrowdSec bouncer plugin"
+        )
+
+    tmp_link = local_root / f".{CURRENT_LINK_NAME}.tmp.{os.getpid()}.{secrets.token_hex(4)}"
+    rel_target = Path(RELEASES_DIR_NAME) / release_id
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write(f"{version}\n")
-            handle.flush()
-        os.replace(tmp_path, stamp_path)
+        os.symlink(rel_target, tmp_link)
+        os.replace(tmp_link, current_link)
     except BaseException:
-        if tmp_path.exists():
-            tmp_path.unlink()
+        if tmp_link.is_symlink() or tmp_link.exists():
+            tmp_link.unlink()
         raise
 
 
-def _swap_plugin_dir(staged_source: Path, target_dir: Path, stamp_path: Path, version: str) -> None:
-    """Replace target_dir with staged_source, restoring the previous copy on error."""
-    target_dir.parent.mkdir(parents=True, exist_ok=True)
-    backup_dir: Path | None = None
+def _publish_immutable_release(staged_release_dir: Path, release_dir: Path, version: str) -> None:
+    """Publish staged_release_dir at release_dir without moving or disturbing any live release."""
+    if _verify_release_dir(release_dir, expected_version=version) is not None:
+        return
 
-    if target_dir.exists():
-        backup_dir = target_dir.parent / f".{target_dir.name}.backup-{os.getpid()}"
-        if backup_dir.exists():
-            shutil.rmtree(backup_dir)
-        os.replace(target_dir, backup_dir)
+    if release_dir.exists():
+        # Existing directory at this release_id failed verification; replace safely.
+        shutil.rmtree(release_dir)
 
-    try:
-        os.replace(staged_source, target_dir)
-        _write_version_stamp_atomic(stamp_path, version)
-    except BaseException:
-        if target_dir.exists():
-            shutil.rmtree(target_dir)
-        if backup_dir is not None and backup_dir.exists():
-            os.replace(backup_dir, target_dir)
-        raise
+    os.replace(staged_release_dir, release_dir)
 
-    if backup_dir is not None and backup_dir.exists():
-        shutil.rmtree(backup_dir)
+
+def _stage_release_tree(extracted_module_dir: Path, staging_root: Path, version: str, release_id: str) -> Path:
+    """Assemble a verified immutable release directory inside staging_root."""
+    staged_release = staging_root / "release"
+    staged_module_target = _module_dir_under(staged_release)
+    staged_module_target.parent.mkdir(parents=True, exist_ok=True)
+    os.replace(extracted_module_dir, staged_module_target)
+    (staged_release / VERSION_STAMP_FILENAME).write_text(f"{version}\n", encoding="utf-8")
+    (staged_release / RELEASE_STAMP_FILENAME).write_text(f"{release_id}\n", encoding="utf-8")
+    return staged_release
 
 
 def ensure_crowdsec_bouncer_plugin(
@@ -257,14 +376,20 @@ def ensure_crowdsec_bouncer_plugin(
 ) -> bool:
     """Ensure the pinned CrowdSec bouncer plugin tag is present on disk.
 
+    Publishes each release into an immutable directory under
+    ``data/traefik/plugins-local/releases/<version>-<digest12>/`` and
+    atomically switches ``data/traefik/plugins-local/current`` via ``os.replace``
+    on a symlink, so any running Traefik container keeps its mounted plugin tree
+    intact across upgrades, interruptions, and rollouts.
+
     Returns:
-        True if the plugin source on disk was newly fetched or updated;
-        False if the exact pinned version was already verified on disk.
+        True if the active plugin release was newly fetched or switched;
+        False if the exact pinned version was already verified and active.
 
     Raises:
         ValueError: if version is not a valid tag string.
         RuntimeError: if downloading, extracting, or verifying the archive fails;
-            any existing installed plugin copy is left untouched.
+            any existing installed plugin release and ``current`` symlink are left untouched.
     """
     validated = validate_plugin_version(version)
     if is_plugin_installed(validated, base_root):
@@ -272,26 +397,30 @@ def ensure_crowdsec_bouncer_plugin(
         return False
 
     local_root = plugins_local_root(base_root)
-    local_root.mkdir(parents=True, exist_ok=True)
-    target_dir = plugin_module_dir(base_root)
-    stamp = version_stamp_path(base_root)
+    releases_dir = plugins_local_releases_dir(base_root)
+    releases_dir.mkdir(parents=True, exist_ok=True)
     url = archive_url_template.format(version=validated)
 
     logger.info("Fetching CrowdSec bouncer plugin %s from %s", validated, url)
 
-    staging_root = Path(tempfile.mkdtemp(prefix=".staging-", dir=local_root))
+    staging_root = Path(tempfile.mkdtemp(prefix=".staging-", dir=releases_dir))
     try:
         archive_file = staging_root / f"{validated}.tar.gz"
         extract_dir = staging_root / "extracted"
         extract_dir.mkdir()
 
-        _download_archive(url, archive_file)
+        digest12 = _download_archive(url, archive_file)
+        release_id = f"{validated}-{digest12}"
         extracted_module_dir = _safe_extract_tarball(archive_file, extract_dir, validated)
         _verify_plugin_tree(extracted_module_dir)
-        _swap_plugin_dir(extracted_module_dir, target_dir, stamp, validated)
+
+        staged_release = _stage_release_tree(extracted_module_dir, staging_root, validated, release_id)
+        final_release_dir = releases_dir / release_id
+        _publish_immutable_release(staged_release, final_release_dir, validated)
+        _atomic_switch_current_symlink(local_root, release_id)
     finally:
         if staging_root.exists():
             shutil.rmtree(staging_root)
 
-    logger.info("Installed CrowdSec bouncer plugin %s at %s", validated, target_dir)
+    logger.info("Installed CrowdSec bouncer plugin %s at %s", release_id, final_release_dir)
     return True

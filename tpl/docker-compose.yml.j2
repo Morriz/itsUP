@@ -39,6 +39,7 @@ services:
 
   traefik:
     image: traefik:{{ itsup.versions.traefik }}
+    entrypoint: ["/usr/local/bin/traefik-entrypoint.sh"]
     network_mode: host
     restart: always
     dns:
@@ -46,9 +47,10 @@ services:
     volumes:
       - ./traefik/traefik.yml:/etc/traefik/traefik.yml:ro
       - ./traefik/dynamic:/etc/traefik/dynamic:ro
+      - ../bin/traefik-entrypoint.sh:/usr/local/bin/traefik-entrypoint.sh:ro
       - ../bin/traefik-healthcheck.sh:/usr/local/bin/traefik-healthcheck.sh:ro
 {%- if itsup.crowdsec.enabled %}
-      - ../data/traefik/plugins-local:/plugins-local:ro
+      - ../data/traefik/plugins-local/current:/plugins-local:ro
 {%- endif %}
       - ../data/acme:/etc/acme
       - ../logs:/var/log/traefik

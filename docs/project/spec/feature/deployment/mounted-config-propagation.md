@@ -51,10 +51,15 @@ And when Traefik was not running before the deploy the changed static config is 
 
 - **Change signal.** `write_proxy_artifacts()` reports whether either the
   regenerated static `proxy/traefik/traefik.yml` content changed **or** the
-  bind-mounted local CrowdSec bouncer plugin source under
-  `data/traefik/plugins-local/` was newly fetched or updated. Both are read-only
-  bind mounts that Traefik loads only once at process start and that Docker's
-  compose config-hash cannot observe — the dynamic router and middleware files
+  bind-mounted local CrowdSec bouncer plugin release under
+  `data/traefik/plugins-local/` was newly fetched or switched. In addition,
+  `deploy_proxy_stack()` compares the running Traefik container's startup stamps
+  (`/tmp/traefik-static-sha256` and `/tmp/traefik-bouncer-release`, recorded by
+  `bin/traefik-entrypoint.sh`) against disk so running `bin/write_artifacts.py`
+  separately or retrying after a failed rollout still detects drift and rolls
+  out Traefik. Both static config and local plugin source are read-only bind
+  mounts that Traefik loads only once at process start and that Docker's compose
+  config-hash cannot observe — the dynamic router and middleware files
   hot-reload, and the proxy compose file changes the compose hash and is caught
   by normal change detection.
 - **Propagation trigger.** When that change signal is true and Traefik was

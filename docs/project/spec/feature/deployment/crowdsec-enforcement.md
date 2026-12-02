@@ -39,8 +39,9 @@ and local health probes remain independent of LAPI/AppSec availability.
 Given projects/itsup.yml declares crowdsec.enabled: true and pins versions.crowdsec_bouncer
 When the proxy artifacts are generated
 Then proxy/traefik/traefik.yml registers bouncer under experimental.localPlugins rather than experimental.plugins
+And conflicting experimental.plugins.bouncer overrides in projects/traefik.yml are rejected fail-closed
 And the web and web-secure entrypoints each list crowdsec@file in their HTTP middlewares
-And proxy/docker-compose.yml mounts data/traefik/plugins-local read-only at /plugins-local
+And proxy/docker-compose.yml mounts data/traefik/plugins-local/current read-only at /plugins-local
 And the generated bouncer middleware exempts loopback, the router IP, and the private LAN ranges from enforcement
 And when crowdsec.enabled is false the generated static config registers no local plugin, the entrypoints list no crowdsec middleware, and middlewares.yml omits the crowdsec plugin block
 ```
@@ -50,20 +51,24 @@ And when crowdsec.enabled is false the generated static config registers no loca
 ```gherkin
 Given proxy artifacts are generated with crowdsec.enabled: true and the pinned bouncer source is installed under data/traefik/plugins-local
 When Traefik starts with no working DNS or internet access
-Then Traefik loads the local bouncer plugin from disk and passes its healthcheck across /ping, web, and web-secure
+Then Traefik loads the local bouncer plugin from disk and passes its container-private healthcheck across selfcheck /ping, web, and web-secure
 And when the local plugin source is absent or broken so crowdsec@file cannot load
-Then Traefik's healthcheck fails even while the /ping endpoint still responds
+Then Traefik's healthcheck fails even while /ping or an older healthy replica sharing host ports still responds
 ```
 
 ## Canonical fields
 
 - Local plugin registration: `experimental.localPlugins.bouncer.moduleName: github.com/maxlerebourg/crowdsec-bouncer-traefik-plugin`
   in `proxy/traefik/traefik.yml`, gated on `crowdsec.enabled`. No `experimental.plugins`
-  block and no template-hardcoded plugin version exist.
+  block and no template-hardcoded plugin version exist; any override in
+  `projects/traefik.yml` that registers the same key under `experimental.plugins`
+  is rejected fail-closed.
 - Plugin source location (derived host state, excluded from S3 backups):
-  `data/traefik/plugins-local/src/github.com/maxlerebourg/crowdsec-bouncer-traefik-plugin`,
-  stamped with `data/traefik/plugins-local/.bouncer-version` and bind-mounted
-  read-only into Traefik at `/plugins-local:ro`.
+  immutable release directories under
+  `data/traefik/plugins-local/releases/<version>-<digest12>/src/github.com/maxlerebourg/crowdsec-bouncer-traefik-plugin`
+  (stamped with `.bouncer-version` and `.bouncer-release`), switched atomically
+  via the `data/traefik/plugins-local/current` symlink and bind-mounted read-only
+  into Traefik at `/plugins-local:ro`.
 - Attachment point: entrypoint-level `http.middlewares` on `web` and
   `web-secure` in the generated `proxy/traefik/traefik.yml`, gated on
   `crowdsec.enabled`. TCP/UDP entrypoints carry no HTTP middleware chain.
@@ -71,11 +76,17 @@ Then Traefik's healthcheck fails even while the /ping endpoint still responds
   `proxy/traefik/dynamic/middlewares.yml` covers the router IP
   (`get_trusted_ips()`), loopback (`127.0.0.1/32`, `::1/128`), and the RFC1918
   private ranges.
-- Entrypoint healthcheck: `bin/traefik-healthcheck.sh` (mounted read-only at
-  `/usr/local/bin/traefik-healthcheck.sh`) checks `/tmp/drain`, `127.0.0.1:8082/ping`,
-  and the loopback-only `traefik-health-web` (`:8080`) and
-  `traefik-health-web-secure` (`:8443`) routers backed by `ping@internal` with
-  `loopback-only@file`.
+- Container-private entrypoint healthcheck: `bin/traefik-entrypoint.sh` binds
+  each container's unshared loopback `selfcheck` entrypoint (`127.0.0.1:<port>`,
+  no `reusePort`), records startup static-config and plugin-release stamps in
+  `/tmp/`, and execs Traefik with the per-container config.
+  `bin/traefik-healthcheck.sh` checks `/tmp/drain`, executes a live `/ping`
+  request on that private `selfcheck` port through `loopback-only@file`,
+  `default-headers@file`, `rate-limit@file`, and (when enabled) `crowdsec@file`,
+  and verifies via `api@internal` on the same private port that both
+  `traefik-health-web@file` and `traefik-health-web-secure@file` are `enabled`
+  with no errors — so a healthy old replica sharing `SO_REUSEPORT` host ports
+  during rollout can never answer on behalf of a broken replacement.
 
 ## See Also
 

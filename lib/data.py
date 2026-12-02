@@ -29,6 +29,10 @@ from lib.paths import (
     secrets_dir,
 )
 from lib.sops import load_encrypted_env, load_env_file
+from lib.traefik_plugin import (
+    CROWDSEC_BOUNCER_PLUGIN_NAME,
+    resolve_crowdsec_bouncer_version,
+)
 
 logger = get_logger(f"itsup.{__name__}")
 
@@ -465,9 +469,41 @@ def validate_project(project_name: str) -> list[str]:
     return errors
 
 
+def _validate_proxy_plugin_config() -> list[str]:
+    """Validate infrastructure-level CrowdSec local plugin settings in projects/."""
+    itsup_file = projects_dir() / "itsup.yml"
+    if not itsup_file.exists():
+        return []
+
+    errors: list[str] = []
+    itsup_config = load_itsup_config()
+    crowdsec_enabled = bool(itsup_config.get("crowdsec", {}).get("enabled", False))
+    if not crowdsec_enabled:
+        return errors
+
+    try:
+        resolve_crowdsec_bouncer_version(itsup_config)
+    except ValueError as exc:
+        errors.append(str(exc))
+
+    traefik_overrides = load_traefik_overrides()
+    experimental = traefik_overrides.get("experimental") if isinstance(traefik_overrides, dict) else None
+    remote_plugins = experimental.get("plugins") if isinstance(experimental, dict) else None
+    if isinstance(remote_plugins, dict) and CROWDSEC_BOUNCER_PLUGIN_NAME in remote_plugins:
+        errors.append(
+            "projects/traefik.yml declares experimental.plugins.bouncer while crowdsec.enabled is true; "
+            "remove it and pin versions.crowdsec_bouncer in projects/itsup.yml (or run 'itsup migrate')"
+        )
+
+    return errors
+
+
 def validate_all() -> dict[str, list[str]]:
     """Validate all projects, return dict of project: [errors]"""
     results = {}
+    proxy_errors = _validate_proxy_plugin_config()
+    if proxy_errors:
+        results["itsup"] = proxy_errors
     ip_owner: dict[str, str] = {}
     for project in list_projects():
         errors = validate_project(project)

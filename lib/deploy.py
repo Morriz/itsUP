@@ -12,6 +12,7 @@ Key features:
 - Skip deployment if nothing changed
 """
 
+import hashlib
 import subprocess
 from pathlib import Path
 from typing import Dict, List, Optional
@@ -19,8 +20,14 @@ from typing import Dict, List, Optional
 from instrukt_ai_logging import get_logger
 
 from bin.write_artifacts import write_proxy_artifacts, write_upstream
-from lib.data import edge_network_name, get_env_with_secrets, load_project
+from lib.data import (
+    edge_network_name,
+    get_env_with_secrets,
+    load_itsup_config,
+    load_project,
+)
 from lib.paths import root
+from lib.traefik_plugin import current_plugin_release_id
 
 logger = get_logger(f"itsup.{__name__}")
 
@@ -304,6 +311,96 @@ def deploy_dns_stack(service: Optional[str] = None) -> None:
     )
 
 
+def _running_service_containers(compose_dir: str, service: str) -> list[str]:
+    """Return running container names for a compose service."""
+    project_name = Path(compose_dir).name
+    container_filter = CONTAINER_NAME_FILTER % (project_name, service)
+    result = subprocess.run(
+        [*DOCKER_PS_ARGV_HEAD, container_filter, *DOCKER_PS_ARGV_TAIL],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return [c for c in result.stdout.splitlines() if c]
+
+
+def _container_mounted_state_drifted(
+    container: str,
+    desired_static_sha256: str,
+    desired_plugin_release: str,
+) -> bool:
+    """Return True when one running Traefik container differs from desired mounted state."""
+    try:
+        probe = subprocess.run(
+            [
+                "docker",
+                "exec",
+                container,
+                "sh",
+                "-c",
+                "cat /tmp/traefik-static-sha256 && cat /tmp/traefik-bouncer-release",
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+    except subprocess.CalledProcessError:
+        logger.info("Traefik container %s lacks mounted-state stamps; rollout required", container)
+        return True
+
+    lines = [line.strip() for line in probe.stdout.splitlines() if line.strip()]
+    if len(lines) != 2:
+        logger.info("Unexpected mounted-state stamp output from %s; rollout required", container)
+        return True
+
+    loaded_static_sha256, loaded_plugin_release = lines
+    if loaded_static_sha256 != desired_static_sha256:
+        logger.info(
+            "Traefik container %s static config drifted (%s -> %s); rollout required",
+            container,
+            loaded_static_sha256[:12],
+            desired_static_sha256[:12],
+        )
+        return True
+    if loaded_plugin_release != desired_plugin_release:
+        logger.info(
+            "Traefik container %s local plugin drifted (%s -> %s); rollout required",
+            container,
+            loaded_plugin_release,
+            desired_plugin_release,
+        )
+        return True
+    return False
+
+
+def traefik_mounted_state_drifted() -> bool:
+    """Return True when any running Traefik container differs from disk static config or local plugin.
+
+    Compares the container-startup digests recorded by ``bin/traefik-entrypoint.sh``
+    against the current ``proxy/traefik/traefik.yml`` and active local CrowdSec
+    bouncer release so separate artifact runs or retried failed rollouts never
+    leave Traefik running an older bind-mounted config or plugin.
+    """
+    proxy_dir = root() / "proxy"
+    containers = _running_service_containers(str(proxy_dir), "traefik")
+    if not containers:
+        return False
+
+    traefik_config_file = proxy_dir / "traefik" / "traefik.yml"
+    if not traefik_config_file.is_file():
+        return True
+    desired_static_sha256 = hashlib.sha256(traefik_config_file.read_bytes()).hexdigest()
+
+    itsup_config = load_itsup_config()
+    crowdsec_enabled = bool(itsup_config.get("crowdsec", {}).get("enabled", False))
+    desired_plugin_release = (current_plugin_release_id() or "") if crowdsec_enabled else "none"
+
+    return any(
+        _container_mounted_state_drifted(container, desired_static_sha256, desired_plugin_release)
+        for container in containers
+    )
+
+
 def deploy_proxy_stack(service: Optional[str] = None) -> None:
     """Deploy proxy stack with smart rollout
 
@@ -311,7 +408,10 @@ def deploy_proxy_stack(service: Optional[str] = None) -> None:
     Stateful services: dockerproxy, dns (fast restart ok)
     """
     # Always regenerate proxy artifacts (templates depend on projects/)
-    static_config_changed = write_proxy_artifacts()
+    mounted_changed = write_proxy_artifacts()
+    needs_mounted_rollout = mounted_changed
+    if not needs_mounted_rollout and (service is None or service == "traefik"):
+        needs_mounted_rollout = traefik_mounted_state_drifted()
 
     # Deploy with rollout for traefik only
     smart_deploy(
@@ -319,7 +419,7 @@ def deploy_proxy_stack(service: Optional[str] = None) -> None:
         stateless_services=["traefik"],  # Only traefik is stateless
         env=get_env_with_secrets(),
         service_filter=service,
-        force_rollout={"traefik"} if static_config_changed else set(),
+        force_rollout={"traefik"} if needs_mounted_rollout else set(),
     )
 
 

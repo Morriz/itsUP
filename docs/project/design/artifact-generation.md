@@ -33,15 +33,17 @@ overrides. This snippet is the contract for that translation. Network assignment
 - `proxy/traefik/traefik.yml` — static config, `experimental.localPlugins`
   registration (when CrowdSec is enabled), and entrypoints.
 - `proxy/traefik/dynamic/{routers-http,routers-tcp,routers-udp,middlewares}.yml`
-  — including the loopback-only `traefik-health-web` and
-  `traefik-health-web-secure` routers backed by `ping@internal`.
+  — including the loopback-only `traefik-health-web` / `traefik-health-web-secure`
+  routers and the container-private `traefik-selfcheck-ping` /
+  `traefik-selfcheck-api` routers.
 - `proxy/docker-compose.yml` — including read-only mounts for
-  `bin/traefik-healthcheck.sh` and (when CrowdSec is enabled)
-  `data/traefik/plugins-local/`.
-- `data/traefik/plugins-local/src/github.com/maxlerebourg/crowdsec-bouncer-traefik-plugin`
-  — derived local plugin source fetched and verified from
-  `versions.crowdsec_bouncer` when `crowdsec.enabled` is true (stamped by
-  `data/traefik/plugins-local/.bouncer-version`; stays out of S3 backups because
+  `bin/traefik-entrypoint.sh`, `bin/traefik-healthcheck.sh`, and (when CrowdSec
+  is enabled) `data/traefik/plugins-local/current`.
+- `data/traefik/plugins-local/releases/<version>-<digest12>/src/github.com/maxlerebourg/crowdsec-bouncer-traefik-plugin`
+  — immutable derived local plugin release fetched and verified from
+  `versions.crowdsec_bouncer` when `crowdsec.enabled` is true, switched
+  atomically via `data/traefik/plugins-local/current` (stamped by
+  `.bouncer-version` and `.bouncer-release`; stays out of S3 backups because
   `bin/backup.py` archives `upstream/` and `proxy/`).
 
 **Entry points** — `write_proxy_artifacts()` (proxy side) and `write_upstreams()`
@@ -72,7 +74,9 @@ overrides. This snippet is the contract for that translation. Network assignment
    internal router continues handling its other HTTP-01 challenges.
 3. **Entrypoints.** Static `ping:127.0.0.1:8082`, `web:8080`, and
    `web-secure:8443` always exist and enable `reusePort` for zero-downtime
-   Traefik replacement. `web` enables `allowACMEByPass` so an explicitly
+   Traefik replacement; a container-private loopback `selfcheck` entrypoint
+   (no `reusePort`, rebound per container by `bin/traefik-entrypoint.sh`) serves
+   isolated rollout health checks. `web` enables `allowACMEByPass` so an explicitly
    declared challenge route can outrank Traefik's internal ACME router. Dynamic
    entrypoints `{router}-{hostport|port}` are generated per TCP/UDP/hostport
    ingress (`traefik.yml.j2`). Passthrough **without** hostport reuses

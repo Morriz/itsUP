@@ -521,6 +521,22 @@ def write_traefik_config() -> bool:
         logger.warning("No projects/traefik.yml found - using minimal config only")
         final_config = base_config
 
+    experimental = final_config.get("experimental") if isinstance(final_config, dict) else None
+    if isinstance(experimental, dict):
+        local_plugins = experimental.get("localPlugins")
+        remote_plugins = experimental.get("plugins")
+        if isinstance(local_plugins, dict) and isinstance(remote_plugins, dict):
+            overlap = sorted(set(local_plugins) & set(remote_plugins))
+            if overlap:
+                joined = ", ".join(overlap)
+                raise ValueError(
+                    f"Conflicting Traefik plugin registration in projects/traefik.yml: {joined} is registered "
+                    "under both experimental.localPlugins and experimental.plugins (Traefik rejects duplicate "
+                    "registrations and disables plugin loading). Remove experimental.plugins.bouncer from "
+                    "projects/traefik.yml and pin the tag under versions.crowdsec_bouncer in projects/itsup.yml "
+                    "(or run 'itsup migrate')."
+                )
+
     # Write final config (only if changed) using ruamel.yaml to preserve comments
     traefik_config_file = root() / "proxy" / "traefik" / "traefik.yml"
     output = StringIO()
@@ -702,11 +718,13 @@ def write_dynamic_routers() -> None:
 
     tpl_routers_http = Template(template_content)
 
+    crowdsec_enabled = bool(itsup_config.get("crowdsec", {}).get("enabled", False))
     routers_http = tpl_routers_http.render(
         projects=projects_http,
         traefik_admin=secrets["TRAEFIK_ADMIN"],
         traefik_rule=f"Host(`{traefikDomain}`)",
         trusted_ips_cidrs=get_trusted_ips(),
+        crowdsec_enabled=crowdsec_enabled,
     )
 
     # Render TCP routers using full template
