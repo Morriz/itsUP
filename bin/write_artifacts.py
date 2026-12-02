@@ -28,6 +28,12 @@ from lib.data import (
 )
 from lib.models import ACME_CHALLENGE_PATH_PREFIX, ProxyProtocol, TraefikConfig
 from lib.paths import display_path, root
+from lib.traefik_plugin import (
+    ensure_crowdsec_bouncer_plugin,
+    find_conflicting_plugin_names,
+    format_conflicting_plugin_error,
+    resolve_crowdsec_bouncer_version,
+)
 
 load_dotenv()
 
@@ -520,6 +526,10 @@ def write_traefik_config() -> bool:
         logger.warning("No projects/traefik.yml found - using minimal config only")
         final_config = base_config
 
+    overlap = find_conflicting_plugin_names(final_config)
+    if overlap:
+        raise ValueError(format_conflicting_plugin_error(overlap))
+
     # Write final config (only if changed) using ruamel.yaml to preserve comments
     traefik_config_file = root() / "proxy" / "traefik" / "traefik.yml"
     output = StringIO()
@@ -701,11 +711,13 @@ def write_dynamic_routers() -> None:
 
     tpl_routers_http = Template(template_content)
 
+    crowdsec_enabled = bool(itsup_config.get("crowdsec", {}).get("enabled", False))
     routers_http = tpl_routers_http.render(
         projects=projects_http,
         traefik_admin=secrets["TRAEFIK_ADMIN"],
         traefik_rule=f"Host(`{traefikDomain}`)",
         trusted_ips_cidrs=get_trusted_ips(),
+        crowdsec_enabled=crowdsec_enabled,
     )
 
     # Render TCP routers using full template
@@ -769,12 +781,25 @@ def write_proxy_compose() -> None:
 
 
 def write_proxy_artifacts() -> bool:
-    """Generate all proxy-related artifacts"""
+    """Generate all proxy-related artifacts and ensure local plugins are present.
+
+    Returns:
+        True when Traefik must roll out to pick up a bind-mounted static config
+        or local plugin source change; False otherwise.
+    """
+    itsup_config = load_itsup_config()
+    crowdsec_enabled = bool(itsup_config.get("crowdsec", {}).get("enabled", False))
+
+    plugin_changed = False
+    if crowdsec_enabled:
+        plugin_version = resolve_crowdsec_bouncer_version(itsup_config)
+        plugin_changed = ensure_crowdsec_bouncer_plugin(plugin_version)
+
     static_config_changed = write_traefik_config()
     write_middleware_config()  # Dynamic middlewares (base + overrides)
     write_dynamic_routers()  # Dynamic routers (infrastructure + external hosts)
     write_proxy_compose()
-    return static_config_changed
+    return static_config_changed or plugin_changed
 
 
 if __name__ == "__main__":

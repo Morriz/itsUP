@@ -1,6 +1,39 @@
 # yaml-language-server: $schema=https://www.schemastore.org/traefik-v3.json
 http:
   routers:
+    traefik-selfcheck-ping:
+      service: ping@internal
+      entryPoints:
+        - selfcheck
+      rule: Host(`traefik-health.internal`) && Path(`/ping`)
+      middlewares:
+        - loopback-only@file
+        - default-headers@file
+        - rate-limit@file
+{%- if crowdsec_enabled %}
+        - crowdsec@file
+{%- endif %}
+    traefik-selfcheck-api:
+      service: api@internal
+      entryPoints:
+        - selfcheck
+      rule: Host(`traefik-health.internal`) && PathPrefix(`/api`)
+      middlewares:
+        - loopback-only@file
+    traefik-health-web:
+      service: ping@internal
+      entryPoints:
+        - web
+      rule: Host(`traefik-health.internal`) && Path(`/ping`)
+      middlewares:
+        - loopback-only@file
+    traefik-health-web-secure:
+      service: ping@internal
+      entryPoints:
+        - web-secure
+      rule: Host(`traefik-health.internal`) && Path(`/ping`)
+      middlewares:
+        - loopback-only@file
     http:
       service: noop@internal
       entryPoints:

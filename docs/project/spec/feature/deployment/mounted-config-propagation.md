@@ -49,22 +49,28 @@ And when Traefik was not running before the deploy the changed static config is 
 
 ## Canonical fields
 
-- **Change signal.** The proxy artifact writer reports whether the regenerated
-  static `proxy/traefik/traefik.yml` content changed. This is the sole proxy
-  artifact whose change is invisible to both Docker-native change detection (its
-  content is bind-mounted, not part of the compose hash) and Traefik's file
-  provider (which watches only the dynamic directory) — the dynamic router and
-  middleware files hot-reload, and the proxy compose file changes the compose
-  hash and is caught by normal change detection.
-- **Propagation trigger.** When the static config content changed and Traefik
-  was already running before the deploy, the proxy deploy rolls out `traefik`
+- **Change signal.** `write_proxy_artifacts()` reports whether either the
+  regenerated static `proxy/traefik/traefik.yml` content changed **or** the
+  bind-mounted local CrowdSec bouncer plugin release under
+  `data/traefik/plugins-local/` was newly fetched or switched. In addition,
+  `deploy_proxy_stack()` compares the running Traefik container's startup stamps
+  (`/tmp/traefik-static-sha256` and `/tmp/traefik-bouncer-release`, recorded by
+  `bin/traefik-entrypoint.sh`) against disk so running `bin/write_artifacts.py`
+  separately or retrying after a failed rollout still detects drift and rolls
+  out Traefik. Both static config and local plugin source are read-only bind
+  mounts that Traefik loads only once at process start and that Docker's compose
+  config-hash cannot observe — the dynamic router and middleware files
+  hot-reload, and the proxy compose file changes the compose hash and is caught
+  by normal change detection.
+- **Propagation trigger.** When that change signal is true and Traefik was
+  already running before the deploy, the proxy deploy rolls out `traefik`
   through the existing `rollout_service` zero-downtime path regardless of the
   compose config hash. A first-time deploy (Traefik not running before) needs no
   rollout — `docker compose up -d` starts a fresh container that reads the new
-  static config.
-- **Idempotence.** An unchanged static config produces no rollout on the
-  static-config account, preserving the deploy's skip-when-nothing-changed
-  behavior (`project/itsup/design/deployment-orchestration`).
+  static config and plugin source.
+- **Idempotence.** Unchanged static config and an already-installed pinned
+  plugin version produce no rollout on this account, preserving the deploy's
+  skip-when-nothing-changed behavior (`project/itsup/design/deployment-orchestration`).
 
 ## See Also
 

@@ -29,17 +29,24 @@ http:
         period: 1s
         average: 100
         burst: 200
+    loopback-only:
+      ipAllowList:
+        sourceRange:
+          - 127.0.0.1/32
+          - ::1/128
+{%- if crowdsec.enabled %}
 
     crowdsec:
       plugin:
         bouncer:
-          version: v1.6.0
           enabled: {{ crowdsec.enabled }}
           forwardedHeadersTrustedIPs: {{ trusted_ips_cidrs }}
           clientTrustedIPs:
 {%- for ip in trusted_ips_cidrs %}
             - {{ ip }}
 {%- endfor %}
+            - 127.0.0.1/32
+            - ::1/128
             - 10.0.0.0/8
             - 172.16.0.0/12
             - 192.168.0.0/16
@@ -66,3 +73,4 @@ http:
             - crowdsecurity/http-sqli-probing
             - crowdsecurity/http-xss-probing
             - ltsich/http-w00tw00t
+{%- endif %}

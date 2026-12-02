@@ -30,9 +30,31 @@ overrides. This snippet is the contract for that translation. Network assignment
 
 - `upstream/{project}/docker-compose.yml` — services + injected
   labels/networks/DNS.
-- `proxy/traefik/traefik.yml` — static config + entrypoints.
-- `proxy/traefik/dynamic/{routers-http,routers-tcp,routers-udp,middlewares}.yml`.
-- `proxy/docker-compose.yml`.
+- `proxy/traefik/traefik.yml` — static config, `experimental.localPlugins`
+  registration (when CrowdSec is enabled), and entrypoints.
+- `proxy/traefik/dynamic/{routers-http,routers-tcp,routers-udp,middlewares}.yml`
+  — including the loopback-only `traefik-health-web` / `traefik-health-web-secure`
+  routers and the container-private `traefik-selfcheck-ping` /
+  `traefik-selfcheck-api` routers.
+- `proxy/docker-compose.yml` — including read-only mounts for
+  `bin/traefik-entrypoint.sh`, `bin/traefik-healthcheck.sh`, and (when CrowdSec
+  is enabled) `data/traefik/plugins-local/current`.
+- `data/traefik/plugins-local/releases/<version>-<digest12>/src/github.com/maxlerebourg/crowdsec-bouncer-traefik-plugin`
+  — immutable derived local plugin release fetched and verified from
+  `versions.crowdsec_bouncer` when `crowdsec.enabled` is true, serialized under
+  `data/traefik/plugins-local/.install.lock` and switched atomically via
+  `data/traefik/plugins-local/current` (stamped by `.bouncer-version` and
+  `.bouncer-release`; stays out of S3 backups because `bin/backup.py` archives
+  `upstream/` and `proxy/`). Release retirement is live-mount-aware: on a
+  release switch, cleanup pins the active `current` release and the immediately
+  superseded release; on an active-pin retry or post-deploy cleanup, it pins
+  the active `current` release and retains up to one additional most-recently-modified
+  unmounted release (target bound of two unmounted releases), while always
+  retaining any release still mounted by a running Traefik container. Deletion
+  failures log warnings, and release deletion is skipped whenever Docker cannot
+  be queried to confirm live mounts (so more than two releases may remain until
+  live mounts clear or become inspectable); stale `.staging-*` directories are
+  pruned under `.install.lock`.
 
 **Entry points** — `write_proxy_artifacts()` (proxy side) and `write_upstreams()`
 (per-project). `bin/write_artifacts.py` regenerates without deploying;
@@ -62,7 +84,9 @@ overrides. This snippet is the contract for that translation. Network assignment
    internal router continues handling its other HTTP-01 challenges.
 3. **Entrypoints.** Static `ping:127.0.0.1:8082`, `web:8080`, and
    `web-secure:8443` always exist and enable `reusePort` for zero-downtime
-   Traefik replacement. `web` enables `allowACMEByPass` so an explicitly
+   Traefik replacement; a container-private loopback `selfcheck` entrypoint
+   (no `reusePort`, rebound per container by `bin/traefik-entrypoint.sh`) serves
+   isolated rollout health checks. `web` enables `allowACMEByPass` so an explicitly
    declared challenge route can outrank Traefik's internal ACME router. Dynamic
    entrypoints `{router}-{hostport|port}` are generated per TCP/UDP/hostport
    ingress (`traefik.yml.j2`). Passthrough **without** hostport reuses
@@ -120,12 +144,18 @@ overrides. This snippet is the contract for that translation. Network assignment
 
 ## Primary flows
 
-### Proxy artifacts (`write_proxy_artifacts`, `:617`)
+### Proxy artifacts (`write_proxy_artifacts`)
 
+When `crowdsec.enabled` is true: resolve `versions.crowdsec_bouncer` and
+`ensure_crowdsec_bouncer_plugin` (no-op when already present and verified;
+fetches and atomically swaps into `data/traefik/plugins-local/` otherwise,
+leaving existing files and the running proxy untouched on error) →
 `write_traefik_config` (collect TCP/UDP entrypoints + merge overrides) →
-`write_middleware_config` (CrowdSec + `TRAEFIK_ADMIN` + overrides) →
-`write_dynamic_routers` (http/tcp/udp router files for hostport/passthrough/
-external-host ingress) → `write_proxy_compose` (from `docker-compose.yml.j2`).
+`write_middleware_config` (CrowdSec + `loopback-only` + `TRAEFIK_ADMIN` +
+overrides) → `write_dynamic_routers` (healthcheck + infrastructure +
+hostport/passthrough/external-host routers) → `write_proxy_compose` (from
+`docker-compose.yml.j2`). Returns `True` when either `proxy/traefik/traefik.yml`
+or the local plugin source changed so `deploy_proxy_stack` rolls out Traefik.
 
 ### Upstream compose (`write_upstream`, `:158`, per project)
 

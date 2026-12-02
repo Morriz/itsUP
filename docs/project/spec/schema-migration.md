@@ -43,9 +43,19 @@ itself is always explicit.
 
 ### Fixers
 
-Currently one: `rename_ingress` — renames `projects/{p}/ingress.yml` →
-`itsup-project.yml`, preferring `git mv` when `projects/` is a git repo
-(`lib/fixers/rename_ingress.py`).
+Ordered fixers in `FIXERS_V2_1`:
+
+1. `rename_ingress` — renames `projects/{p}/ingress.yml` → `itsup-project.yml`,
+   preferring `git mv` when `projects/` is a git repo
+   (`lib/fixers/rename_ingress.py`).
+2. `add_crowdsec_bouncer_version` — adds `versions.crowdsec_bouncer` to
+   `projects/itsup.yml` when absent (preserving any version pinned under
+   `experimental.plugins.bouncer` in `projects/traefik.yml`, else defaulting to
+   `v1.6.0`), and removes legacy `experimental.plugins.bouncer` from
+   `projects/traefik.yml`, preserving comments and formatting
+   (`lib/fixers/add_crowdsec_bouncer_version.py`), for schema `2.2.0` where the
+   CrowdSec bouncer plugin loads locally from disk rather than a template-pinned
+   hub download.
 
 ## Known caveats
 

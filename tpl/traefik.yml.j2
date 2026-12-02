@@ -22,11 +22,12 @@ certificatesResolvers:
       httpChallenge:
         entryPoint: web
 
+{%- if crowdsec_enabled %}
 experimental:
-  plugins:
+  localPlugins:
     bouncer:
       moduleName: github.com/maxlerebourg/crowdsec-bouncer-traefik-plugin
-      version: v1.6.0
+{%- endif %}
 
 ping:
   entryPoint: ping
@@ -45,6 +46,9 @@ entryPoints:
   ping:
     address: '127.0.0.1:8082'
     reusePort: true
+
+  selfcheck:
+    address: '127.0.0.1:18082'
 
   web:
     address: ':8080'

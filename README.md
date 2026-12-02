@@ -740,7 +740,7 @@ You can enable and configure plugins in `projects/traefik.yml`. Right now we sup
 
 #### CrowdSec
 
-[CrowdSec](https://www.crowdsec.net) can run as a container via plugin [crowdsec-bouncer-traefik-plugin](https://github.com/maxlerebourg/crowdsec-bouncer-traefik-plugin).
+[CrowdSec](https://www.crowdsec.net) can run as a container via the local Traefik plugin [crowdsec-bouncer-traefik-plugin](https://github.com/maxlerebourg/crowdsec-bouncer-traefik-plugin). Set `crowdsec.enabled: true` and pin the plugin release tag under `versions.crowdsec_bouncer` (for example `v1.6.0`) in `projects/itsup.yml`. Artifact generation (`bin/write_artifacts.py` / `itsup apply`) fetches and verifies that release tag into `data/traefik/plugins-local/` so Traefik loads it from disk via `experimental.localPlugins` with no DNS or internet dependency at boot.
 
 **Step 1: generate api key**
 

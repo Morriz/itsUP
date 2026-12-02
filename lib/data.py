@@ -29,6 +29,11 @@ from lib.paths import (
     secrets_dir,
 )
 from lib.sops import load_encrypted_env, load_env_file
+from lib.traefik_plugin import (
+    find_conflicting_plugin_names,
+    format_conflicting_plugin_error,
+    resolve_crowdsec_bouncer_version,
+)
 
 logger = get_logger(f"itsup.{__name__}")
 
@@ -465,9 +470,36 @@ def validate_project(project_name: str) -> list[str]:
     return errors
 
 
+def _validate_proxy_plugin_config() -> list[str]:
+    """Validate infrastructure-level Traefik and CrowdSec local plugin settings in projects/."""
+    itsup_file = projects_dir() / "itsup.yml"
+    traefik_file = projects_dir() / "traefik.yml"
+    if not itsup_file.exists() and not traefik_file.exists():
+        return []
+
+    errors: list[str] = []
+    itsup_config = load_itsup_config() if itsup_file.exists() else {}
+    crowdsec_enabled = bool(itsup_config.get("crowdsec", {}).get("enabled", False))
+    if crowdsec_enabled:
+        try:
+            resolve_crowdsec_bouncer_version(itsup_config)
+        except ValueError as exc:
+            errors.append(str(exc))
+
+    traefik_overrides = load_traefik_overrides() if traefik_file.exists() else {}
+    overlap = find_conflicting_plugin_names(traefik_overrides, crowdsec_enabled=crowdsec_enabled)
+    if overlap:
+        errors.append(format_conflicting_plugin_error(overlap))
+
+    return errors
+
+
 def validate_all() -> dict[str, list[str]]:
     """Validate all projects, return dict of project: [errors]"""
     results = {}
+    proxy_errors = _validate_proxy_plugin_config()
+    if proxy_errors:
+        results["itsup"] = proxy_errors
     ip_owner: dict[str, str] = {}
     for project in list_projects():
         errors = validate_project(project)
