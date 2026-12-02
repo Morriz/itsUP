@@ -565,10 +565,13 @@ def ensure_crowdsec_bouncer_plugin(
     Serializes installation under ``.install.lock``, publishes each release into
     an immutable directory under ``data/traefik/plugins-local/releases/``,
     atomically switches ``data/traefik/plugins-local/current`` via ``os.replace``
-    on a symlink, and retains at most ``MAX_RETAINED_RELEASES`` (the active
-    release plus the immediately superseded release) so any running Traefik
-    container keeps its mounted plugin tree intact across upgrades, interruptions,
-    and rollouts.
+    on a symlink, and runs live-mount-aware pruning targeting
+    ``MAX_RETAINED_RELEASES`` unmounted releases (pinning the active release,
+    the immediately superseded release on a switch or the most recently modified
+    unmounted release on a retry, plus any release still mounted by a running
+    Traefik container; release deletion is skipped if live mounts cannot be
+    inspected). Any running Traefik container keeps its mounted plugin tree
+    intact across upgrades, interruptions, and rollouts.
 
     Returns:
         True if the active plugin release was newly fetched or switched;

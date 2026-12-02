@@ -17,12 +17,13 @@ It is loaded as a **raw mapping**, not a model: `load_itsup_config()`
 missing) with secrets left as `${VAR}` placeholders — never expanded at load
 time. There is no general Pydantic schema over `projects/itsup.yml`; most
 consumers read keys directly with `.get(...)` defaults, so unknown or mistyped
-keys are silently ignored rather than rejected. Validation (`validate_all()`)
-and proxy artifact generation do enforce three explicit checks: `traefikDomain`
-is always required, `versions.crowdsec_bouncer` is required and tag-validated
-whenever `crowdsec.enabled` is true, and any plugin name registered under both
-`experimental.localPlugins` and `experimental.plugins` in `projects/traefik.yml`
-is rejected fail-closed in both CrowdSec modes (see Canonical fields).
+keys are silently ignored rather than rejected. Two checks run in both
+`validate_all()` and proxy artifact generation: `versions.crowdsec_bouncer` is
+required and tag-validated whenever `crowdsec.enabled` is true, and any plugin
+name registered under both `experimental.localPlugins` and
+`experimental.plugins` in `projects/traefik.yml` is rejected fail-closed in
+both CrowdSec modes. In addition, `traefikDomain` is required during dynamic
+router generation (`bin/write_artifacts.py`) (see Canonical fields).
 
 Two companion files in `projects/` carry **native Traefik YAML** and are
 **deep-merged on top of** itsUP's generated base config (override wins on key

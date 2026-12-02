@@ -45,13 +45,16 @@ overrides. This snippet is the contract for that translation. Network assignment
   `data/traefik/plugins-local/.install.lock` and switched atomically via
   `data/traefik/plugins-local/current` (stamped by `.bouncer-version` and
   `.bouncer-release`; stays out of S3 backups because `bin/backup.py` archives
-  `upstream/` and `proxy/`). Release retirement is live-mount-aware: on every
-  install/check and after proxy deploy, cleanup retains the active `current`
-  release, the immediately superseded release (up to two non-live releases), and
-  any release still mounted by a running Traefik container, logging warnings on
-  deletion failures and skipping release deletion whenever Docker cannot be
-  queried to confirm live mounts; stale `.staging-*` directories are pruned
-  under `.install.lock`.
+  `upstream/` and `proxy/`). Release retirement is live-mount-aware: on a
+  release switch, cleanup pins the active `current` release and the immediately
+  superseded release; on an active-pin retry or post-deploy cleanup, it pins
+  the active `current` release and retains up to one additional most-recently-modified
+  unmounted release (target bound of two unmounted releases), while always
+  retaining any release still mounted by a running Traefik container. Deletion
+  failures log warnings, and release deletion is skipped whenever Docker cannot
+  be queried to confirm live mounts (so more than two releases may remain until
+  live mounts clear or become inspectable); stale `.staging-*` directories are
+  pruned under `.install.lock`.
 
 **Entry points** — `write_proxy_artifacts()` (proxy side) and `write_upstreams()`
 (per-project). `bin/write_artifacts.py` regenerates without deploying;
