@@ -35,11 +35,16 @@ per-context secrets via `get_env_with_secrets` (`lib/data.py:88`).
    it was running **before** this deploy (`:252`) **and** either its config hash
    changed (`:257`) **or** the deploy forces its rollout. First-time deploy =
    plain `up -d`, no rollout. A rollout failure is logged and **does not fail the
-   deploy** (`:264-266`). The proxy deploy forces a `traefik` rollout when its
-   regenerated bind-mounted static config (`proxy/traefik/traefik.yml`) changed —
-   content invariant 4's Docker-native hash cannot see, since it is bind-mounted
-   rather than part of the compose definition
+   deploy** (`:264-266`). The proxy deploy forces a `traefik` rollout when
+   either its regenerated bind-mounted static config (`proxy/traefik/traefik.yml`)
+   or its bind-mounted local CrowdSec plugin source (`data/traefik/plugins-local/`)
+   changed — content invariant 4's Docker-native hash cannot see, since both are
+   bind-mounted rather than part of the compose definition
    (`project/itsup/spec/feature/deployment/mounted-config-propagation`).
+   Traefik's healthcheck (`bin/traefik-healthcheck.sh`) probes `/tmp/drain`,
+   `/ping`, and both public HTTP entrypoints (`web` and `web-secure`) through
+   their configured middleware chains; a broken replacement container therefore
+   stays unhealthy and fails `docker rollout` before replacing the live proxy.
 
 4. **Change detection is Docker-native.** `service_needs_update` compares
    `docker compose config --hash <service>` against the running container's

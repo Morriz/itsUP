@@ -185,6 +185,13 @@ complete.
   from the internet it reaches no deploy endpoint, because none is routed. The
   residual is therefore an insider or a client that has already crossed the
   network boundary, not an anonymous remote caller.
+- **CrowdSec ingress enforcement — fail-closed at the proxy.** The bouncer
+  plugin is attached to both `web` and `web-secure` entrypoints and loaded from
+  disk (`data/traefik/plugins-local/`) via `experimental.localPlugins`, so a
+  reboot never races DNS or `plugins.traefik.io`. If the local plugin source is
+  absent or broken, Traefik refuses every HTTP router rather than serving
+  unprotected and `bin/traefik-healthcheck.sh` reports the container unhealthy
+  (see `project/itsup/spec/feature/deployment/crowdsec-enforcement`).
 - **Unresolved residual.** The originally compromised container was never
   positively identified; the architecture *contains* the exfiltration rather than
   removing the implant. The threat is assumed still present.

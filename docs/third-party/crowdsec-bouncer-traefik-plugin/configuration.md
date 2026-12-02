@@ -5,10 +5,14 @@ description: Verified configuration semantics of the maxlerebourg crowdsec-bounc
 # CrowdSec Bouncer Traefik Plugin — Configuration Reference
 
 Curated from the official plugin repository
-(`github.com/maxlerebourg/crowdsec-bouncer-traefik-plugin`, read 2026-07-21).
-itsUP pins plugin `v1.4.5` (`tpl/traefik.yml.j2` `experimental.plugins.bouncer`
-and the middleware's `version` field); the upstream latest is v1.6.0. The
-options below are stable across that range.
+(`github.com/maxlerebourg/crowdsec-bouncer-traefik-plugin`, checked against
+`v1.6.0`). itsUP loads the plugin locally from disk via
+`experimental.localPlugins.bouncer` (`tpl/traefik.yml.j2`), pinning the release
+tag under `versions.crowdsec_bouncer` in `projects/itsup.yml` (sample default
+`v1.6.0`) and fetching it into `data/traefik/plugins-local/` during artifact
+generation. The middleware config carries no `version` field (the plugin's
+`configuration.Config` struct ignores it). The options below are stable across
+v1.4.5–v1.6.0.
 
 ## Client-IP trust and bypass
 

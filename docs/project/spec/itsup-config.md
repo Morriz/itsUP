@@ -44,9 +44,10 @@ sample is `samples/projects/itsup.yml`):
 |-----|------|----------|-------------|---------|
 | `traefikDomain` | str | **yes** | `bin/write_artifacts.py:492-499` | Traefik dashboard host; becomes the dashboard router rule `Host(\`...\`)` (`write_artifacts.py:592`). Missing/empty raises a `ValueError` during artifact generation. |
 | `routerIP` | str | no (auto-detected) | `lib/data.py:401` | Router/gateway IP. Used to build Traefik's trusted-IPs list as `{routerIP}/32` (`get_trusted_ips`, `lib/data.py:447-450`). If absent, itsUP auto-detects via `netifaces` and writes the value back into the file (`get_router_ip`/`update_itsup_yml_router_ip`, `lib/data.py:393-444`). |
-| `versions` | map | no | `tpl/docker-compose.yml.j2:41,77` | Image tag pins for the proxy stack. |
-| `versions.traefik` | str | no | `tpl/docker-compose.yml.j2:41` | Traefik image tag (e.g. `v3.6.17`); rendered as `image: traefik:{{ itsup.versions.traefik }}`. |
+| `versions` | map | no | `tpl/docker-compose.yml.j2:41,77`; `bin/write_artifacts.py` | Image and local-plugin tag pins for the proxy stack. |
+| `versions.traefik` | str | no | `tpl/docker-compose.yml.j2:41` | Traefik image tag (e.g. `v3.7.8`); rendered as `image: traefik:{{ itsup.versions.traefik }}`. |
 | `versions.crowdsec` | str | no | `tpl/docker-compose.yml.j2:77` | CrowdSec image tag; rendered as `image: crowdsecurity/crowdsec:{{ itsup.versions.crowdsec }}`. |
+| `versions.crowdsec_bouncer` | str | **yes when `crowdsec.enabled`** | `lib/traefik_plugin.py`; `bin/write_artifacts.py` | Pinned Git release tag for `github.com/maxlerebourg/crowdsec-bouncer-traefik-plugin` (e.g. `v1.6.0`). Fetched and verified during artifact generation into `data/traefik/plugins-local/` so Traefik loads it via `experimental.localPlugins` with no network dependency at startup. Missing or malformed value raises `ValueError` before proxy artifacts or the running proxy are touched. |
 | `crowdsec` | map | no | `bin/write_artifacts.py:469` | CrowdSec bouncer settings. |
 | `crowdsec.enabled` | bool | no (default `False`) | `write_artifacts.py:493`; `tpl/docker-compose.yml.j2:51,73` | Gates the CrowdSec service + bouncer middleware. When false, no `crowdsec` container is generated and the bouncer block is omitted. |
 | `crowdsec.collections` | str[] | no | `tpl/docker-compose.yml.j2:89` | CrowdSec collections; space-joined into the container's `COLLECTIONS` env. |
@@ -120,11 +121,13 @@ the CrowdSec base middleware), then `deep_merge`s the user override file on top:
 
 ## Known caveats
 
-- **No validation of itsup.yml keys.** Unlike `itsup-project.yml`
+- **No validation of most itsup.yml keys.** Unlike `itsup-project.yml`
   (`TraefikConfig` model + `itsup validate`), the infra config is a raw dict;
-  typos in `routerIP`, `versions`, `crowdsec`, or `backup` fail silently
-  (consumers fall back to their `.get(...)` defaults). The single exception is
-  `traefikDomain`, whose absence raises during artifact generation.
+  typos in `routerIP`, `crowdsec`, or `backup` fail silently
+  (consumers fall back to their `.get(...)` defaults). The exceptions are
+  `traefikDomain` (always required) and `versions.crowdsec_bouncer` (required
+  when `crowdsec.enabled` is true), whose absence raises during artifact
+  generation.
 - **`routerIP` is self-mutating.** When empty, the first run auto-detects and
   rewrites the file in place via regex on the `routerIP:` line
   (`lib/data.py:434-439`); the file is therefore not purely declarative.
