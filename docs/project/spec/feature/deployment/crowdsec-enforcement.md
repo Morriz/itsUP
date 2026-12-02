@@ -66,9 +66,12 @@ Then Traefik's healthcheck fails even while /ping or an older healthy replica sh
 - Plugin source location (derived host state, excluded from S3 backups):
   immutable release directories under
   `data/traefik/plugins-local/releases/<version>-<digest12>/src/github.com/maxlerebourg/crowdsec-bouncer-traefik-plugin`
-  (stamped with `.bouncer-version` and `.bouncer-release`), switched atomically
-  via the `data/traefik/plugins-local/current` symlink and bind-mounted read-only
-  into Traefik at `/plugins-local:ro`.
+  (stamped with `.bouncer-version` and `.bouncer-release`), serialized under
+  `.install.lock`, switched atomically via the
+  `data/traefik/plugins-local/current` symlink, and bind-mounted read-only into
+  Traefik at `/plugins-local:ro`. Retention keeps the active `current` release
+  plus the immediately superseded release (max two on disk) and prunes older
+  generations on install.
 - Attachment point: entrypoint-level `http.middlewares` on `web` and
   `web-secure` in the generated `proxy/traefik/traefik.yml`, gated on
   `crowdsec.enabled`. TCP/UDP entrypoints carry no HTTP middleware chain.

@@ -28,7 +28,12 @@ from lib.data import (
 )
 from lib.models import ACME_CHALLENGE_PATH_PREFIX, ProxyProtocol, TraefikConfig
 from lib.paths import display_path, root
-from lib.traefik_plugin import ensure_crowdsec_bouncer_plugin, resolve_crowdsec_bouncer_version
+from lib.traefik_plugin import (
+    ensure_crowdsec_bouncer_plugin,
+    find_conflicting_plugin_names,
+    format_conflicting_plugin_error,
+    resolve_crowdsec_bouncer_version,
+)
 
 load_dotenv()
 
@@ -521,21 +526,9 @@ def write_traefik_config() -> bool:
         logger.warning("No projects/traefik.yml found - using minimal config only")
         final_config = base_config
 
-    experimental = final_config.get("experimental") if isinstance(final_config, dict) else None
-    if isinstance(experimental, dict):
-        local_plugins = experimental.get("localPlugins")
-        remote_plugins = experimental.get("plugins")
-        if isinstance(local_plugins, dict) and isinstance(remote_plugins, dict):
-            overlap = sorted(set(local_plugins) & set(remote_plugins))
-            if overlap:
-                joined = ", ".join(overlap)
-                raise ValueError(
-                    f"Conflicting Traefik plugin registration in projects/traefik.yml: {joined} is registered "
-                    "under both experimental.localPlugins and experimental.plugins (Traefik rejects duplicate "
-                    "registrations and disables plugin loading). Remove experimental.plugins.bouncer from "
-                    "projects/traefik.yml and pin the tag under versions.crowdsec_bouncer in projects/itsup.yml "
-                    "(or run 'itsup migrate')."
-                )
+    overlap = find_conflicting_plugin_names(final_config)
+    if overlap:
+        raise ValueError(format_conflicting_plugin_error(overlap))
 
     # Write final config (only if changed) using ruamel.yaml to preserve comments
     traefik_config_file = root() / "proxy" / "traefik" / "traefik.yml"

@@ -11,6 +11,7 @@ archives ``upstream/`` and ``proxy/``) does not ship a copy of the upstream
 plugin repository.
 """
 
+import fcntl
 import hashlib
 import os
 import re
@@ -18,6 +19,8 @@ import secrets
 import shutil
 import tarfile
 import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -36,6 +39,8 @@ DEFAULT_CROWDSEC_BOUNCER_VERSION = "v1.6.0"
 PLUGINS_LOCAL_REL_PATH = Path("data") / "traefik" / "plugins-local"
 RELEASES_DIR_NAME = "releases"
 CURRENT_LINK_NAME = "current"
+INSTALL_LOCK_FILENAME = ".install.lock"
+MAX_RETAINED_RELEASES = 2
 VERSION_STAMP_FILENAME = ".bouncer-version"
 RELEASE_STAMP_FILENAME = ".bouncer-release"
 ARCHIVE_URL_TEMPLATE = (
@@ -62,6 +67,36 @@ def validate_plugin_version(version: object) -> str:
             "expected a Git release tag such as 'v1.6.0'"
         )
     return cleaned
+
+
+def find_conflicting_plugin_names(
+    traefik_config: dict[str, Any],  # guard: loose-dict - raw or merged traefik.yml mapping
+    crowdsec_enabled: bool = False,
+) -> list[str]:
+    """Return sorted plugin names registered under both experimental.localPlugins and experimental.plugins."""
+    local_names: set[str] = {CROWDSEC_BOUNCER_PLUGIN_NAME} if crowdsec_enabled else set()
+    remote_names: set[str] = set()
+    experimental = traefik_config.get("experimental") if isinstance(traefik_config, dict) else None
+    if isinstance(experimental, dict):
+        local_plugins = experimental.get("localPlugins")
+        remote_plugins = experimental.get("plugins")
+        if isinstance(local_plugins, dict):
+            local_names.update(str(name) for name in local_plugins)
+        if isinstance(remote_plugins, dict):
+            remote_names.update(str(name) for name in remote_plugins)
+    return sorted(local_names & remote_names)
+
+
+def format_conflicting_plugin_error(overlap: list[str]) -> str:
+    """Format an actionable fail-closed error for duplicate local + remote Traefik plugin registrations."""
+    joined = ", ".join(overlap)
+    return (
+        f"Conflicting Traefik plugin registration in projects/traefik.yml: {joined} is registered "
+        "under both experimental.localPlugins and experimental.plugins (Traefik rejects duplicate "
+        "registrations and disables plugin loading). Remove conflicting experimental.plugins entries from "
+        "projects/traefik.yml and pin CrowdSec under versions.crowdsec_bouncer in projects/itsup.yml "
+        "(or run 'itsup migrate')."
+    )
 
 
 def resolve_crowdsec_bouncer_version(
@@ -346,16 +381,66 @@ def _atomic_switch_current_symlink(local_root: Path, release_id: str) -> None:
         raise
 
 
-def _publish_immutable_release(staged_release_dir: Path, release_dir: Path, version: str) -> None:
-    """Publish staged_release_dir at release_dir without moving or disturbing any live release."""
-    if _verify_release_dir(release_dir, expected_version=version) is not None:
-        return
+@contextmanager
+def _install_lock(local_root: Path) -> Iterator[None]:
+    """Serialize plugin installation and pruning across concurrent processes."""
+    local_root.mkdir(parents=True, exist_ok=True)
+    lock_path = local_root / INSTALL_LOCK_FILENAME
+    with open(lock_path, "a+", encoding="utf-8") as lock_handle:
+        fcntl.flock(lock_handle.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(lock_handle.fileno(), fcntl.LOCK_UN)
 
-    if release_dir.exists():
-        # Existing directory at this release_id failed verification; replace safely.
-        shutil.rmtree(release_dir)
 
-    os.replace(staged_release_dir, release_dir)
+def _publish_immutable_release(
+    staged_release_dir: Path,
+    releases_dir: Path,
+    version: str,
+    base_release_id: str,
+) -> str:
+    """Publish staged_release_dir into releases_dir without deleting any existing release directory."""
+    target_dir = releases_dir / base_release_id
+    if _verify_release_dir(target_dir, expected_version=version) is not None:
+        return base_release_id
+
+    if not target_dir.exists():
+        os.replace(staged_release_dir, target_dir)
+        return base_release_id
+
+    # An unverified path already occupies base_release_id; leave it untouched in case a
+    # running container holds a mount on it, and publish under a fresh unique suffix.
+    unique_id = f"{base_release_id}-{secrets.token_hex(3)}"
+    (staged_release_dir / RELEASE_STAMP_FILENAME).write_text(f"{unique_id}\n", encoding="utf-8")
+    os.replace(staged_release_dir, releases_dir / unique_id)
+    return unique_id
+
+
+def _prune_superseded_releases(
+    releases_dir: Path,
+    protected_ids: set[str],
+    max_retained: int = MAX_RETAINED_RELEASES,
+) -> None:
+    """Retain the active and most recent superseded releases, pruning older generations and stale staging dirs."""
+    candidates: list[tuple[float, Path]] = []
+    for entry in releases_dir.iterdir():
+        if entry.name.startswith(".staging-"):
+            shutil.rmtree(entry, ignore_errors=True)
+            continue
+        if not entry.is_dir() or entry.name.startswith(".") or entry.name in protected_ids:
+            continue
+        try:
+            mtime = entry.stat().st_mtime
+        except OSError:
+            mtime = 0.0
+        candidates.append((mtime, entry))
+
+    candidates.sort(key=lambda item: item[0], reverse=True)
+    extra_slots = max(0, max_retained - len(protected_ids))
+    for _, stale_dir in candidates[extra_slots:]:
+        logger.debug("Pruning superseded CrowdSec bouncer plugin release %s", stale_dir.name)
+        shutil.rmtree(stale_dir, ignore_errors=True)
 
 
 def _stage_release_tree(extracted_module_dir: Path, staging_root: Path, version: str, release_id: str) -> Path:
@@ -369,6 +454,26 @@ def _stage_release_tree(extracted_module_dir: Path, staging_root: Path, version:
     return staged_release
 
 
+def _fetch_and_publish_release(url: str, releases_dir: Path, validated: str) -> str:
+    """Download, extract, verify, and publish one immutable release into releases_dir."""
+    staging_root = Path(tempfile.mkdtemp(prefix=".staging-", dir=releases_dir))
+    try:
+        archive_file = staging_root / f"{validated}.tar.gz"
+        extract_dir = staging_root / "extracted"
+        extract_dir.mkdir()
+
+        digest12 = _download_archive(url, archive_file)
+        base_release_id = f"{validated}-{digest12}"
+        extracted_module_dir = _safe_extract_tarball(archive_file, extract_dir, validated)
+        _verify_plugin_tree(extracted_module_dir)
+
+        staged_release = _stage_release_tree(extracted_module_dir, staging_root, validated, base_release_id)
+        return _publish_immutable_release(staged_release, releases_dir, validated, base_release_id)
+    finally:
+        if staging_root.exists():
+            shutil.rmtree(staging_root)
+
+
 def ensure_crowdsec_bouncer_plugin(
     version: str,
     base_root: Path | None = None,
@@ -376,11 +481,13 @@ def ensure_crowdsec_bouncer_plugin(
 ) -> bool:
     """Ensure the pinned CrowdSec bouncer plugin tag is present on disk.
 
-    Publishes each release into an immutable directory under
-    ``data/traefik/plugins-local/releases/<version>-<digest12>/`` and
+    Serializes installation under ``.install.lock``, publishes each release into
+    an immutable directory under ``data/traefik/plugins-local/releases/``,
     atomically switches ``data/traefik/plugins-local/current`` via ``os.replace``
-    on a symlink, so any running Traefik container keeps its mounted plugin tree
-    intact across upgrades, interruptions, and rollouts.
+    on a symlink, and retains at most ``MAX_RETAINED_RELEASES`` (the active
+    release plus the immediately superseded release) so any running Traefik
+    container keeps its mounted plugin tree intact across upgrades, interruptions,
+    and rollouts.
 
     Returns:
         True if the active plugin release was newly fetched or switched;
@@ -392,35 +499,26 @@ def ensure_crowdsec_bouncer_plugin(
             any existing installed plugin release and ``current`` symlink are left untouched.
     """
     validated = validate_plugin_version(version)
-    if is_plugin_installed(validated, base_root):
-        logger.debug("CrowdSec bouncer plugin %s already installed locally; skipping fetch", validated)
-        return False
-
     local_root = plugins_local_root(base_root)
     releases_dir = plugins_local_releases_dir(base_root)
-    releases_dir.mkdir(parents=True, exist_ok=True)
-    url = archive_url_template.format(version=validated)
 
-    logger.info("Fetching CrowdSec bouncer plugin %s from %s", validated, url)
+    with _install_lock(local_root):
+        if is_plugin_installed(validated, base_root):
+            logger.debug("CrowdSec bouncer plugin %s already installed locally; skipping fetch", validated)
+            return False
 
-    staging_root = Path(tempfile.mkdtemp(prefix=".staging-", dir=releases_dir))
-    try:
-        archive_file = staging_root / f"{validated}.tar.gz"
-        extract_dir = staging_root / "extracted"
-        extract_dir.mkdir()
+        previous_release_id = current_plugin_release_id(base_root)
+        releases_dir.mkdir(parents=True, exist_ok=True)
+        url = archive_url_template.format(version=validated)
+        logger.info("Fetching CrowdSec bouncer plugin %s from %s", validated, url)
 
-        digest12 = _download_archive(url, archive_file)
-        release_id = f"{validated}-{digest12}"
-        extracted_module_dir = _safe_extract_tarball(archive_file, extract_dir, validated)
-        _verify_plugin_tree(extracted_module_dir)
-
-        staged_release = _stage_release_tree(extracted_module_dir, staging_root, validated, release_id)
-        final_release_dir = releases_dir / release_id
-        _publish_immutable_release(staged_release, final_release_dir, validated)
+        release_id = _fetch_and_publish_release(url, releases_dir, validated)
         _atomic_switch_current_symlink(local_root, release_id)
-    finally:
-        if staging_root.exists():
-            shutil.rmtree(staging_root)
 
-    logger.info("Installed CrowdSec bouncer plugin %s at %s", release_id, final_release_dir)
+        protected = {release_id}
+        if previous_release_id:
+            protected.add(previous_release_id)
+        _prune_superseded_releases(releases_dir, protected)
+
+    logger.info("Installed CrowdSec bouncer plugin %s at %s", release_id, releases_dir / release_id)
     return True

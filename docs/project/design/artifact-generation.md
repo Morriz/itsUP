@@ -41,10 +41,14 @@ overrides. This snippet is the contract for that translation. Network assignment
   is enabled) `data/traefik/plugins-local/current`.
 - `data/traefik/plugins-local/releases/<version>-<digest12>/src/github.com/maxlerebourg/crowdsec-bouncer-traefik-plugin`
   — immutable derived local plugin release fetched and verified from
-  `versions.crowdsec_bouncer` when `crowdsec.enabled` is true, switched
-  atomically via `data/traefik/plugins-local/current` (stamped by
-  `.bouncer-version` and `.bouncer-release`; stays out of S3 backups because
-  `bin/backup.py` archives `upstream/` and `proxy/`).
+  `versions.crowdsec_bouncer` when `crowdsec.enabled` is true, serialized under
+  `data/traefik/plugins-local/.install.lock` and switched atomically via
+  `data/traefik/plugins-local/current` (stamped by `.bouncer-version` and
+  `.bouncer-release`; stays out of S3 backups because `bin/backup.py` archives
+  `upstream/` and `proxy/`). Release cache retention is bounded to at most two
+  releases — the active `current` release plus the immediately superseded
+  release — pruning older superseded generations and stale `.staging-*`
+  directories on install without ever deleting a live release during rollout.
 
 **Entry points** — `write_proxy_artifacts()` (proxy side) and `write_upstreams()`
 (per-project). `bin/write_artifacts.py` regenerates without deploying;
