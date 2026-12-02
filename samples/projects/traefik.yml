@@ -6,7 +6,5 @@
 # log:
 #   level: INFO # DEBUG, INFO, WARN, ERROR
 
-# experimental:
-#   plugins:
-#     bouncer:
-#       version: v1.4.5
+# The CrowdSec bouncer plugin is loaded locally via experimental.localPlugins;
+# pin its release tag under versions.crowdsec_bouncer in projects/itsup.yml.

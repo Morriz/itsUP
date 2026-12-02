@@ -22,11 +22,12 @@ certificatesResolvers:
       httpChallenge:
         entryPoint: web
 
+{%- if crowdsec_enabled %}
 experimental:
-  plugins:
+  localPlugins:
     bouncer:
       moduleName: github.com/maxlerebourg/crowdsec-bouncer-traefik-plugin
-      version: v1.6.0
+{%- endif %}
 
 ping:
   entryPoint: ping

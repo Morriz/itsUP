@@ -28,6 +28,7 @@ from lib.data import (
 )
 from lib.models import ACME_CHALLENGE_PATH_PREFIX, ProxyProtocol, TraefikConfig
 from lib.paths import display_path, root
+from lib.traefik_plugin import ensure_crowdsec_bouncer_plugin, resolve_crowdsec_bouncer_version
 
 load_dotenv()
 
@@ -769,12 +770,25 @@ def write_proxy_compose() -> None:
 
 
 def write_proxy_artifacts() -> bool:
-    """Generate all proxy-related artifacts"""
+    """Generate all proxy-related artifacts and ensure local plugins are present.
+
+    Returns:
+        True when Traefik must roll out to pick up a bind-mounted static config
+        or local plugin source change; False otherwise.
+    """
+    itsup_config = load_itsup_config()
+    crowdsec_enabled = bool(itsup_config.get("crowdsec", {}).get("enabled", False))
+
+    plugin_changed = False
+    if crowdsec_enabled:
+        plugin_version = resolve_crowdsec_bouncer_version(itsup_config)
+        plugin_changed = ensure_crowdsec_bouncer_plugin(plugin_version)
+
     static_config_changed = write_traefik_config()
     write_middleware_config()  # Dynamic middlewares (base + overrides)
     write_dynamic_routers()  # Dynamic routers (infrastructure + external hosts)
     write_proxy_compose()
-    return static_config_changed
+    return static_config_changed or plugin_changed
 
 
 if __name__ == "__main__":

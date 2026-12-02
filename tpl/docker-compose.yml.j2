@@ -46,6 +46,10 @@ services:
     volumes:
       - ./traefik/traefik.yml:/etc/traefik/traefik.yml:ro
       - ./traefik/dynamic:/etc/traefik/dynamic:ro
+      - ../bin/traefik-healthcheck.sh:/usr/local/bin/traefik-healthcheck.sh:ro
+{%- if itsup.crowdsec.enabled %}
+      - ../data/traefik/plugins-local:/plugins-local:ro
+{%- endif %}
       - ../data/acme:/etc/acme
       - ../logs:/var/log/traefik
 {%- if itsup.crowdsec.enabled %}
@@ -65,7 +69,7 @@ services:
       - DOCKER_HOST=tcp://127.0.0.1:2375
       - LETSENCRYPT_EMAIL=${LETSENCRYPT_EMAIL:?}
     healthcheck:
-      test: ["CMD-SHELL", "test ! -f /tmp/drain && wget -q -O /dev/null -T 5 http://127.0.0.1:8082/ping"]
+      test: ["CMD", "/usr/local/bin/traefik-healthcheck.sh"]
       interval: 30s
       timeout: 10s
       retries: 3
