@@ -27,7 +27,10 @@ from lib.data import (
     load_project,
 )
 from lib.paths import root
-from lib.traefik_plugin import current_plugin_release_id
+from lib.traefik_plugin import (
+    current_plugin_release_id,
+    prune_superseded_plugin_releases,
+)
 
 logger = get_logger(f"itsup.{__name__}")
 
@@ -421,6 +424,9 @@ def deploy_proxy_stack(service: Optional[str] = None) -> None:
         service_filter=service,
         force_rollout={"traefik"} if needs_mounted_rollout else set(),
     )
+
+    if service is None or service == "traefik":
+        prune_superseded_plugin_releases()
 
 
 def deploy_upstream_project(project: str, service: Optional[str] = None) -> None:

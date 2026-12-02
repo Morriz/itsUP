@@ -15,11 +15,14 @@ versions, the CrowdSec bouncer config, the router IP, and backup exclusions.
 It is loaded as a **raw mapping**, not a model: `load_itsup_config()`
 (`lib/data.py:453-470`) returns `yaml.safe_load(...)` (or `{}` if the file is
 missing) with secrets left as `${VAR}` placeholders — never expanded at load
-time. There is no Pydantic schema and no validation pass over these keys;
-consumers read keys directly with `.get(...)` defaults, so an unknown or
-mistyped key is silently ignored rather than rejected. `traefikDomain` is
-always required, and `versions.crowdsec_bouncer` is required whenever
-`crowdsec.enabled` is true (see Canonical fields).
+time. There is no general Pydantic schema over `projects/itsup.yml`; most
+consumers read keys directly with `.get(...)` defaults, so unknown or mistyped
+keys are silently ignored rather than rejected. Validation (`validate_all()`)
+and proxy artifact generation do enforce three explicit checks: `traefikDomain`
+is always required, `versions.crowdsec_bouncer` is required and tag-validated
+whenever `crowdsec.enabled` is true, and any plugin name registered under both
+`experimental.localPlugins` and `experimental.plugins` in `projects/traefik.yml`
+is rejected fail-closed in both CrowdSec modes (see Canonical fields).
 
 Two companion files in `projects/` carry **native Traefik YAML** and are
 **deep-merged on top of** itsUP's generated base config (override wins on key
@@ -28,11 +31,11 @@ collisions; nested dicts merge recursively — `deep_merge`,
 
 - **`projects/traefik.yml`** — merged onto the generated `proxy/traefik/traefik.yml`
   static config (`load_traefik_overrides` → merge, `bin/write_artifacts.py:402-411`).
-  When `crowdsec.enabled` is true, `projects/traefik.yml` must not register
-  `bouncer` (or any other local plugin name) under `experimental.plugins`;
-  duplicate local + remote registrations are rejected fail-closed during
-  validation and artifact generation because Traefik disables plugin loading on
-  duplicates.
+  In both CrowdSec modes (`crowdsec.enabled` true or false), any plugin name
+  registered under both `experimental.localPlugins` and `experimental.plugins`
+  — including `experimental.plugins.bouncer` when `crowdsec.enabled` is true —
+  is rejected fail-closed during `validate_all()` and artifact generation
+  because Traefik disables plugin loading on duplicates.
 - **`projects/middlewares.yml`** — merged onto the generated
   `proxy/traefik/dynamic/middlewares.yml` dynamic config
   (`load_middleware_overrides` → merge, `bin/write_artifacts.py:467-476`).

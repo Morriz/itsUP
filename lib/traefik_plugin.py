@@ -17,6 +17,7 @@ import os
 import re
 import secrets
 import shutil
+import subprocess
 import tarfile
 import tempfile
 from collections.abc import Iterator
@@ -417,18 +418,75 @@ def _publish_immutable_release(
     return unique_id
 
 
+def _live_mounted_plugin_release_ids() -> set[str] | None:
+    """Return release IDs mounted by any running proxy-traefik container, or None if indeterminable."""
+    try:
+        ps = subprocess.run(
+            ["docker", "ps", "--filter", "name=proxy-traefik", "--format", "{{.Names}}"],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+    except (OSError, subprocess.CalledProcessError) as exc:
+        logger.debug("Cannot inspect live Traefik containers for plugin pruning: %s", exc)
+        return None
+
+    containers = [line.strip() for line in ps.stdout.splitlines() if line.strip()]
+    mounted: set[str] = set()
+    probe_script = "cat /plugins-local/.bouncer-release 2>/dev/null || cat /tmp/traefik-bouncer-release"
+    for container in containers:
+        cmd = ["docker", "exec", container, "sh", "-c", probe_script]
+        try:
+            probe = subprocess.run(cmd, capture_output=True, text=True, check=True)
+        except (OSError, subprocess.CalledProcessError) as exc:
+            logger.debug("Cannot read mounted plugin release from %s: %s", container, exc)
+            return None
+
+        rel = probe.stdout.strip()
+        if rel and rel != "none":
+            mounted.add(rel)
+
+    return mounted
+
+
+def _remove_dir_logged(path: Path, label: str) -> None:
+    """Remove a directory and log a warning on failure instead of silently ignoring errors."""
+    try:
+        shutil.rmtree(path)
+    except OSError as exc:
+        logger.warning("Failed to prune %s (%s): %s", label, path, exc)
+
+
 def _prune_superseded_releases(
     releases_dir: Path,
     protected_ids: set[str],
+    live_mounted_ids: set[str] | None,
     max_retained: int = MAX_RETAINED_RELEASES,
 ) -> None:
-    """Retain the active and most recent superseded releases, pruning older generations and stale staging dirs."""
+    """Prune stale staging dirs and unmounted superseded releases beyond max_retained.
+
+    When ``live_mounted_ids`` is ``None`` (Docker unreachable or a running Traefik
+    container could not be inspected), only abandoned ``.staging-*`` directories
+    are removed and no published release directory is deleted.
+    """
+    if not releases_dir.is_dir():
+        return
+
+    for entry in list(releases_dir.iterdir()):
+        if entry.name.startswith(".staging-"):
+            _remove_dir_logged(entry, "stale plugin staging directory")
+
+    if live_mounted_ids is None:
+        logger.warning(
+            "Skipping superseded CrowdSec bouncer plugin release pruning: "
+            "unable to confirm which releases are mounted by running Traefik containers"
+        )
+        return
+
+    pinned_ids = protected_ids | live_mounted_ids
     candidates: list[tuple[float, Path]] = []
     for entry in releases_dir.iterdir():
-        if entry.name.startswith(".staging-"):
-            shutil.rmtree(entry, ignore_errors=True)
-            continue
-        if not entry.is_dir() or entry.name.startswith(".") or entry.name in protected_ids:
+        if not entry.is_dir() or entry.name.startswith(".") or entry.name in pinned_ids:
             continue
         try:
             mtime = entry.stat().st_mtime
@@ -440,7 +498,30 @@ def _prune_superseded_releases(
     extra_slots = max(0, max_retained - len(protected_ids))
     for _, stale_dir in candidates[extra_slots:]:
         logger.debug("Pruning superseded CrowdSec bouncer plugin release %s", stale_dir.name)
-        shutil.rmtree(stale_dir, ignore_errors=True)
+        _remove_dir_logged(stale_dir, f"superseded CrowdSec bouncer plugin release {stale_dir.name}")
+
+
+def prune_superseded_plugin_releases(
+    base_root: Path | None = None,
+    extra_protected_ids: set[str] | None = None,
+    live_mounted_ids: set[str] | None = None,
+    _inspect_live: bool = True,
+) -> None:
+    """Prune unmounted superseded plugin releases under the install lock."""
+    local_root = plugins_local_root(base_root)
+    releases_dir = plugins_local_releases_dir(base_root)
+    if not releases_dir.is_dir():
+        return
+
+    with _install_lock(local_root):
+        protected = set(extra_protected_ids or set())
+        active = current_plugin_release_id(base_root)
+        if active:
+            protected.add(active)
+        mounted = (
+            _live_mounted_plugin_release_ids() if (_inspect_live and live_mounted_ids is None) else live_mounted_ids
+        )
+        _prune_superseded_releases(releases_dir, protected, mounted)
 
 
 def _stage_release_tree(extracted_module_dir: Path, staging_root: Path, version: str, release_id: str) -> Path:
@@ -505,6 +586,9 @@ def ensure_crowdsec_bouncer_plugin(
     with _install_lock(local_root):
         if is_plugin_installed(validated, base_root):
             logger.debug("CrowdSec bouncer plugin %s already installed locally; skipping fetch", validated)
+            active = current_plugin_release_id(base_root)
+            protected = {active} if active else set()
+            _prune_superseded_releases(releases_dir, protected, _live_mounted_plugin_release_ids())
             return False
 
         previous_release_id = current_plugin_release_id(base_root)
@@ -518,7 +602,7 @@ def ensure_crowdsec_bouncer_plugin(
         protected = {release_id}
         if previous_release_id:
             protected.add(previous_release_id)
-        _prune_superseded_releases(releases_dir, protected)
+        _prune_superseded_releases(releases_dir, protected, _live_mounted_plugin_release_ids())
 
     logger.info("Installed CrowdSec bouncer plugin %s at %s", release_id, releases_dir / release_id)
     return True

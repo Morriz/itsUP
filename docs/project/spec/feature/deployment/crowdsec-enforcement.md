@@ -69,9 +69,12 @@ Then Traefik's healthcheck fails even while /ping or an older healthy replica sh
   (stamped with `.bouncer-version` and `.bouncer-release`), serialized under
   `.install.lock`, switched atomically via the
   `data/traefik/plugins-local/current` symlink, and bind-mounted read-only into
-  Traefik at `/plugins-local:ro`. Retention keeps the active `current` release
-  plus the immediately superseded release (max two on disk) and prunes older
-  generations on install.
+  Traefik at `/plugins-local:ro`. Live-mount-aware retention runs on every
+  install/re-check and after proxy deploy, keeping the active `current` release,
+  the immediately superseded release (up to two non-live releases), and any
+  release still mounted by a running Traefik container; release pruning skips
+  deletion when live mounts cannot be inspected and logs warnings on removal
+  failures.
 - Attachment point: entrypoint-level `http.middlewares` on `web` and
   `web-secure` in the generated `proxy/traefik/traefik.yml`, gated on
   `crowdsec.enabled`. TCP/UDP entrypoints carry no HTTP middleware chain.
