@@ -195,8 +195,9 @@ complete.
 - **Host OpenSnitch — process attribution and unattended GUI prompts.** When
   OpenSnitch mis-attributes a restarted proxy or daemon (as observed in `ebpf`
   mode on the ARM64 host) or lacks an explicit host daemon rule, unattended
-  desktop prompts time out into sticky `deny-until-restart` rules that break
-  ingress or remote access across reboots. The host configuration posture that
+  desktop prompts under a default-deny `until restart` fallback time out into
+  temporary `deny-until-restart` rules that break ingress or remote access until
+  cleared and can recur after reboot. The host configuration posture that
   mitigates this lives in `project/itsup/spec/runtime-operations`.
 - **Unresolved residual.** The originally compromised container was never
   positively identified; the architecture *contains* the exfiltration rather than

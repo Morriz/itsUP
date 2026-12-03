@@ -16,12 +16,11 @@ match processes by executable path — including `/usr/local/bin/traefik`,
 
 On the ARM64 Raspberry Pi production host (OpenSnitch `1.8.0`, Linux `6.12`
 `aarch64`), OpenSnitch's default `ebpf` monitor method loads `opensnitch-procs.o`.
-Upstream `ebpf_prog/opensnitch-procs.c` guards its process-event probe with
-`#if defined(__arm__) || defined(__i386__) || defined(__aarch64__)` and hooks
-`sys_enter_execve` (upstream ARM64 `ebpf` process-tracking defects are tracked
-in `evilsocket/opensnitch#1521`). On the tested Raspberry Pi deployment, freshly
+In OpenSnitch `v1.8.0`, `ebpf_prog/opensnitch-procs.c` hooks `sys_enter_execve`
+unconditionally and emits the execve event directly from that entry hook under
+`#if defined(__aarch64__)`. On the tested Raspberry Pi deployment, freshly
 restarted processes were consistently mis-attributed in `ebpf` mode — consistent
-with `sys_enter_execve` firing before `/proc/<pid>/exe` updates and populating
+with entry-hook emission firing before `/proc/<pid>/exe` updates and populating
 OpenSnitch's process cache with the pre-exec or parent binary:
 
 - Containerized `traefik` connections were attributed to `/bin/busybox` (the
