@@ -45,9 +45,8 @@ Then the lint script exits non-zero
 
 ## Known caveats
 
-- pylint's own exit status is score-gated and can be zero with findings printed;
-  the categories it encodes and the conditions under which it returns success are
-  in the required read above. The gate treats any non-zero status as a finding
+- pylint's own exit status is a category bitmask that is score-gated and can be
+  zero with findings printed. The gate treats any non-zero status as a finding
   and does not decode the bitmask.
 - The scenario is exercised with the linters replaced at the process boundary, so
   it observes the gate's status arithmetic rather than either linter's own
@@ -56,5 +55,4 @@ Then the lint script exits non-zero
 
 ## See Also
 
-- docs/third-party/pylint/exit-status.md — the categories pylint's status encodes and the conditions under which it returns success.
 - [project/itsup/policy/repository-conventions](../../../policy/repository-conventions.md) — the fixed pre-commit ordering the gate runs within.

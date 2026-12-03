@@ -36,12 +36,11 @@ regenerations.
 
 <!-- /planned:lsrules-upload-endpoint -->
 
-The vendor contract the read half answers to is recorded in
-`third-party/little-snitch/rule-group-subscriptions`: publication over HTTPS is
-mandatory, the subscriber owns the refresh interval, and no content-type,
-disposition, or caching contract is specified. The validators the response does
-carry come from the serving framework and are described in
-`third-party/starlette/fileresponse-caching-headers`.
+The vendor contract the read half answers to is Little Snitch rule-group
+subscriptions: publication over HTTPS is mandatory, the subscriber owns the
+refresh interval, and the client specifies no content-type, disposition, or
+caching contract. Starlette's `FileResponse` emits the `Content-Length` response
+header along with the HTTP validators (`Last-Modified` and `ETag`).
 
 ## Use cases
 
@@ -212,5 +211,3 @@ And no file is created
 - [project/itsup/spec/api-surface](../../api-surface.md)
 - [project/itsup/spec/feature/deployment/route-scoped-ip-allowlist](../deployment/route-scoped-ip-allowlist.md)
 - [project/itsup/adr/0004-remove-the-test-corpus](../../../adr/0004-remove-the-test-corpus.md)
-- docs/third-party/little-snitch/rule-group-subscriptions.md
-- docs/third-party/starlette/fileresponse-caching-headers.md
