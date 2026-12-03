@@ -210,17 +210,20 @@ caveats).
   unchanged (already `copytruncate`).
 
 - **Host OpenSnitch configuration on ARM64 Linux hosts.** OpenSnitch runs with
-  `"ProcMonitorMethod": "proc"` in `/etc/opensnitchd/default-config.json` and
-  `disable_popups=true` in `~/.config/opensnitch/settings.conf` (alongside the
-  default-deny fallback), avoiding unanswered GUI prompts that otherwise time
-  out under a `deny` + `until restart` fallback into temporary
-  `deny-until-restart` rules that can recur after reboot. Required host `allow`
-  rules cover `/usr/sbin/tailscaled`, `/usr/local/bin/traefik`, and
-  `/usr/bin/docker-proxy`. High-volume routine `allow` rules carry
-  `"nolog": true` alongside automatic UI database purging (`purge_oldest=true`,
-  `max_days=30`), keeping `deny` events logged within the configured retention
-  window while keeping `/var/lib/opensnitch/opensnitch.sqlite3` small for fast
-  `opensnitch-ui` startup and `itsup-monitor` queries.
+  `"ProcMonitorMethod": "proc"` in `/etc/opensnitchd/default-config.json`, and
+  `opensnitch-ui` runs headless with both `disable_popups=true` and
+  `default_timeout=0` in `~/.config/opensnitch/settings.conf` (the paired
+  settings OpenSnitch's Preferences checkbox writes so the prompt handler skips
+  showing a dialog and applies the configured fallback immediately without a
+  30-second stall). With a `deny` + `until restart` fallback, unmatched
+  connections still create temporary `deny-until-restart` rules immediately, so
+  required host `allow` rules must be present for `/usr/sbin/tailscaled`,
+  `/usr/local/bin/traefik`, and `/usr/bin/docker-proxy`. High-volume routine
+  `allow` rules carry `"nolog": true` alongside automatic UI database purging
+  (`purge_oldest=true`, `max_days=30`), keeping `deny` events logged within the
+  configured retention window while keeping
+  `/var/lib/opensnitch/opensnitch.sqlite3` small for fast `opensnitch-ui`
+  startup and `itsup-monitor` queries.
 
 ## See Also
 
