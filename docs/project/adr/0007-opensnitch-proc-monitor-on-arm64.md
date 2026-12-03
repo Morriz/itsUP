@@ -1,5 +1,5 @@
 ---
-description: 'itsUP runs host OpenSnitch with ProcMonitorMethod set to proc rather than ebpf on ARM64 Linux hosts, because OpenSnitch''s ARM64 eBPF process-event probe fires before execve updates /proc/<pid>/exe and mis-attributes restarted proxies and daemons, while proc mode avoids the mis-attribution and uses less CPU and memory.'
+description: 'itsUP runs host OpenSnitch with ProcMonitorMethod set to proc rather than ebpf on ARM64 Linux hosts, because on the ARM64 Raspberry Pi deployment (OpenSnitch 1.8.0) eBPF process-event monitoring mis-attributed restarted proxies and daemons and used more CPU and memory than proc mode.'
 date: '2026-12-03'
 number: 7
 ---
@@ -14,22 +14,24 @@ and to restrict outbound traffic from host daemons and container proxies. Rules
 match processes by executable path — including `/usr/local/bin/traefik`,
 `/usr/bin/docker-proxy`, and `/usr/sbin/tailscaled`.
 
-On ARM64 Linux hosts (such as the Raspberry Pi production host), OpenSnitch's
-default `ebpf` monitor method loads `opensnitch-procs.o`, whose
-`#if defined(__arm__) || defined(__i386__) || defined(__aarch64__)` probe hooks
-`sys_enter_execve` (`ebpf_prog/opensnitch-procs.c`, tracked upstream in
-`evilsocket/opensnitch#1521`). That hook fires before the kernel replaces
-`/proc/<pid>/exe`, poisoning OpenSnitch's `EventsCache` with the pre-exec or
-parent binary path:
+On the ARM64 Raspberry Pi production host (OpenSnitch `1.8.0`, Linux `6.12`
+`aarch64`), OpenSnitch's default `ebpf` monitor method loads `opensnitch-procs.o`.
+Upstream `ebpf_prog/opensnitch-procs.c` guards its process-event probe with
+`#if defined(__arm__) || defined(__i386__) || defined(__aarch64__)` and hooks
+`sys_enter_execve` (upstream ARM64 `ebpf` process-tracking defects are tracked
+in `evilsocket/opensnitch#1521`). On the tested Raspberry Pi deployment, freshly
+restarted processes were consistently mis-attributed in `ebpf` mode — consistent
+with `sys_enter_execve` firing before `/proc/<pid>/exe` updates and populating
+OpenSnitch's process cache with the pre-exec or parent binary:
 
-- Containerized `traefik` connections are attributed to `/bin/busybox` (the
+- Containerized `traefik` connections were attributed to `/bin/busybox` (the
   entrypoint shell) instead of `/usr/local/bin/traefik`.
-- Respawned `docker-proxy` processes are attributed to `/usr/bin/dockerd`
+- Respawned `docker-proxy` processes were attributed to `/usr/bin/dockerd`
   instead of `/usr/bin/docker-proxy`.
 
-When a container or host restarts, those mis-attributed connections miss the
-matching `allow` rules and are denied, breaking ingress or CrowdSec AppSec
-forwarding until manually cleared.
+When a container or host restarted on that deployment, those mis-attributed
+connections missed the matching `allow` rules and were denied, breaking ingress
+and CrowdSec AppSec forwarding until manually cleared.
 
 ## Decision
 
@@ -39,30 +41,35 @@ Host OpenSnitch on ARM64 Linux hosts runs with `"ProcMonitorMethod": "proc"` in
 ## Alternatives Considered
 
 **Keep `ProcMonitorMethod: "ebpf"`.** OpenSnitch's upstream default. Rejected:
-on ARM64 it mis-attributes newly exec'd proxy processes across container
-restarts and reboots, causing ingress outages under default-deny. Live
-measurement on the Raspberry Pi host also showed higher steady-state overhead
-in `ebpf` mode (`4.3%` CPU / `0.9%` RAM) than in `proc` mode (`1.3%` CPU /
-`0.4%` RAM).
+on the tested ARM64 Raspberry Pi deployment it mis-attributed newly exec'd proxy
+processes across container restarts and reboots, causing ingress outages under
+default-deny. Live measurement on that host also showed higher steady-state
+overhead in `ebpf` mode (`4.3%` CPU / `0.9%` RAM) than in `proc` mode (`1.3%`
+CPU / `0.4%` RAM).
 
 **Keep `ebpf` while omitting `opensnitch-procs.o` via `Ebpf.ModulesPath`.**
-Attempted to keep eBPF socket monitoring while dropping only the broken
-process-event module. Rejected: OpenSnitch's `ReconfigureMonitorMethod`
-(`daemon/procmon/monitor/init.go`) treats a missing `opensnitch-procs.o`
-(`EbpfEventsErr`) as an initialization error, rolls the monitor method back to
-`proc` anyway, and aborts loading the remaining daemon configuration.
+Tested to keep eBPF socket monitoring while dropping only the process-event
+module. Rejected: OpenSnitch's `ReconfigureMonitorMethod`
+(`daemon/procmon/monitor/init.go`) restores the previous monitor method on
+initialization failure and falls back to `proc` when the previous method is
+empty. On a fresh `opensnitchd` startup on the Pi configured with
+`"ProcMonitorMethod": "ebpf"` and a custom `Ebpf.ModulesPath` missing
+`opensnitch-procs.o`, the previous method was empty, `ReconfigureMonitorMethod`
+logged `EbpfEventsErr`, fell back to `proc` anyway, and aborted loading the
+remaining daemon configuration.
 
 **Maintain a locally patched ARM64 eBPF module.** Rejected: owning a custom
 kernel eBPF build pipeline for OpenSnitch adds ongoing maintenance surface for a
-failure that stock `proc` mode already avoids at lower resource cost.
+failure that stock `proc` mode already avoids with lower measured overhead on
+the host.
 
 ## Consequences
 
-- Long-lived host daemons and container proxies (`traefik`, `docker-proxy`,
-  `tailscaled`) resolve to their true executable paths across restarts and
-  reboots using stock packaged OpenSnitch without custom builds.
-- Steady-state OpenSnitch daemon CPU and memory use on ARM64 is lower than in
-  `ebpf` mode.
+- On the tested ARM64 Raspberry Pi deployment, restarting `traefik`,
+  `docker-proxy`, and `tailscaled` resolved cleanly to their true executable
+  paths using stock packaged OpenSnitch without custom builds.
+- Steady-state OpenSnitch daemon CPU and memory use on that host was lower in
+  `proc` mode than in `ebpf` mode.
 - `proc` mode inspects `/proc` on demand when a connection is observed rather
   than receiving kernel `execve` ring-buffer events, so very short-lived
   processes that exit before `/proc` inspection completes can still lose process

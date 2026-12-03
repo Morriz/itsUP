@@ -212,13 +212,14 @@ caveats).
 - **Host OpenSnitch configuration on ARM64 Linux hosts.** OpenSnitch runs with
   `"ProcMonitorMethod": "proc"` in `/etc/opensnitchd/default-config.json` and
   `disable_popups=true` in `~/.config/opensnitch/settings.conf`, keeping
-  default-deny without stalling headless reboots on unanswered 30-second GUI
-  prompts that install sticky `deny-until-restart` rules. Required host `allow`
-  rules cover `/usr/sbin/tailscaled`, `/usr/local/bin/traefik`, and
+  default-deny without stalling headless reboots on unanswered GUI prompts that
+  time out into sticky `deny-until-restart` rules. Required host `allow` rules
+  cover `/usr/sbin/tailscaled`, `/usr/local/bin/traefik`, and
   `/usr/bin/docker-proxy`. High-volume routine `allow` rules carry
-  `"nolog": true` alongside bounded database retention (`max_days=30`) so
-  `/var/lib/opensnitch/opensnitch.sqlite3` stays small for fast `opensnitch-ui`
-  startup and `itsup-monitor` queries while retaining every `deny` event.
+  `"nolog": true` alongside bounded UI database retention (`max_days=30`),
+  keeping `deny` events logged within the configured retention window while
+  keeping `/var/lib/opensnitch/opensnitch.sqlite3` small for fast `opensnitch-ui`
+  startup and `itsup-monitor` queries.
 
 ## See Also
 
