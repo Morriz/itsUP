@@ -219,15 +219,21 @@ caveats).
   connections still create temporary `deny-until-restart` rules immediately, so
   required host `allow` rules must be present for `/usr/sbin/tailscaled`,
   `/usr/local/bin/traefik`, and `/usr/bin/docker-proxy`. High-volume routine
-  `allow` rules carry `"nolog": true` alongside automatic UI database purging
-  (`purge_oldest=true`, `max_days=30`), keeping `deny` events logged within the
-  configured retention window while keeping
-  `/var/lib/opensnitch/opensnitch.sqlite3` small for fast `opensnitch-ui`
-  startup and `itsup-monitor` queries.
+  `allow` rules carry `"nolog": true`, and OpenSnitch UI's own retention
+  (`purge_oldest=true`, `max_days=30`) bounds
+  `/var/lib/opensnitch/opensnitch.sqlite3` for fast `opensnitch-ui` startup and
+  `itsup-monitor` queries while the database remains strictly read-only to
+  itsUP code and agents (`project/itsup/policy/opensnitch-database`). Because
+  that UI purge expires older `deny` rows as well, `itsup monitor cleanup`
+  (`bin/monitor.py --cleanup`) treats any blacklisted IP whose last reverse-DNS
+  block aged past `max_days` as absent from OpenSnitch history and will propose
+  whitelisting it — review older blacklist entries before confirming cleanup
+  moves.
 
 ## See Also
 
 - [project/itsup/spec/cli](cli.md) — non-obvious run/down/apply CLI semantics.
 - [project/itsup/spec/secrets-management](secrets-management.md) — SOPS/age loading and ${VAR} passthrough.
 - [project/itsup/design/network-segmentation](../design/network-segmentation.md) — proxynet/ingress/egress design.
+- [project/itsup/policy/opensnitch-database](../policy/opensnitch-database.md) — read-only policy for the OpenSnitch SQLite database.
 - [project/itsup/adr/0007-opensnitch-proc-monitor-on-arm64](../adr/0007-opensnitch-proc-monitor-on-arm64.md) — why host OpenSnitch runs in proc monitor mode on ARM64.
