@@ -3,3 +3,5 @@ schema_version: 6
 project: itsup
 github:
   repository: Morriz/itsUP
+modules:
+  todos: true
