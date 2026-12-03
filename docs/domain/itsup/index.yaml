@@ -3,7 +3,4 @@ description: Deploying or changing services on an itsUP deployment — GitOps co
 expanded:
   - itsup/concept/operating-model
   - itsup/concept/project-and-secrets
-listed:
   - itsup/policy/host-boundary
-  - itsup/procedure/gitops-workflow
-  - itsup/spec/cli-surface
