@@ -209,8 +209,20 @@ caveats).
   and left the feed dead for days). The `api.log`/`monitor.log` blocks are
   unchanged (already `copytruncate`).
 
+- **Host OpenSnitch configuration on ARM64 Linux hosts.** OpenSnitch runs with
+  `"ProcMonitorMethod": "proc"` in `/etc/opensnitchd/default-config.json` and
+  `disable_popups=true` in `~/.config/opensnitch/settings.conf`, keeping
+  default-deny without stalling headless reboots on unanswered 30-second GUI
+  prompts that install sticky `deny-until-restart` rules. Required host `allow`
+  rules cover `/usr/sbin/tailscaled`, `/usr/local/bin/traefik`, and
+  `/usr/bin/docker-proxy`. High-volume routine `allow` rules carry
+  `"nolog": true` alongside bounded database retention (`max_days=30`) so
+  `/var/lib/opensnitch/opensnitch.sqlite3` stays small for fast `opensnitch-ui`
+  startup and `itsup-monitor` queries while retaining every `deny` event.
+
 ## See Also
 
 - [project/itsup/spec/cli](cli.md) — non-obvious run/down/apply CLI semantics.
 - [project/itsup/spec/secrets-management](secrets-management.md) — SOPS/age loading and ${VAR} passthrough.
 - [project/itsup/design/network-segmentation](../design/network-segmentation.md) — proxynet/ingress/egress design.
+- [project/itsup/adr/0007-opensnitch-proc-monitor-on-arm64](../adr/0007-opensnitch-proc-monitor-on-arm64.md) — why host OpenSnitch runs in proc monitor mode on ARM64.
