@@ -209,8 +209,31 @@ caveats).
   and left the feed dead for days). The `api.log`/`monitor.log` blocks are
   unchanged (already `copytruncate`).
 
+- **Host OpenSnitch configuration on ARM64 Linux hosts.** OpenSnitch runs with
+  `"ProcMonitorMethod": "proc"` in `/etc/opensnitchd/default-config.json`, and
+  `opensnitch-ui` runs headless with both `disable_popups=true` and
+  `default_timeout=0` in `~/.config/opensnitch/settings.conf` (the paired
+  settings OpenSnitch's Preferences checkbox writes so the prompt handler skips
+  showing a dialog and applies the configured fallback immediately without a
+  30-second stall). With a `deny` + `until restart` fallback, unmatched
+  connections still create temporary `deny-until-restart` rules immediately, so
+  required host `allow` rules must be present for `/usr/sbin/tailscaled`,
+  `/usr/local/bin/traefik`, and `/usr/bin/docker-proxy`. High-volume routine
+  `allow` rules carry `"nolog": true`, and OpenSnitch UI's own retention
+  (`purge_oldest=true`, `max_days=30`) bounds
+  `/var/lib/opensnitch/opensnitch.sqlite3` for fast `opensnitch-ui` startup and
+  `itsup-monitor` queries while the database remains strictly read-only to
+  itsUP code and agents (`project/itsup/policy/opensnitch-database`). Because
+  that UI purge expires older `deny` rows as well, `itsup monitor cleanup`
+  (`bin/monitor.py --cleanup`) treats any blacklisted IP whose last reverse-DNS
+  block aged past `max_days` as absent from OpenSnitch history and will propose
+  whitelisting it — review older blacklist entries before confirming cleanup
+  moves.
+
 ## See Also
 
 - [project/itsup/spec/cli](cli.md) — non-obvious run/down/apply CLI semantics.
 - [project/itsup/spec/secrets-management](secrets-management.md) — SOPS/age loading and ${VAR} passthrough.
 - [project/itsup/design/network-segmentation](../design/network-segmentation.md) — proxynet/ingress/egress design.
+- [project/itsup/policy/opensnitch-database](../policy/opensnitch-database.md) — read-only policy for the OpenSnitch SQLite database.
+- [project/itsup/adr/0007-opensnitch-proc-monitor-on-arm64](../adr/0007-opensnitch-proc-monitor-on-arm64.md) — why host OpenSnitch runs in proc monitor mode on ARM64.

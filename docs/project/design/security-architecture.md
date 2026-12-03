@@ -192,6 +192,13 @@ complete.
   absent or broken, Traefik refuses every HTTP router rather than serving
   unprotected and `bin/traefik-healthcheck.sh` reports the container unhealthy
   (see `project/itsup/spec/feature/deployment/crowdsec-enforcement`).
+- **Host OpenSnitch — process attribution and unattended GUI prompts.** When
+  OpenSnitch mis-attributes a restarted proxy or daemon (as observed in `ebpf`
+  mode on the ARM64 host) or lacks an explicit host daemon rule, unattended
+  desktop prompts under a default-deny `until restart` fallback time out into
+  temporary `deny-until-restart` rules that break ingress or remote access until
+  cleared and can recur after reboot. The host configuration posture that
+  mitigates this lives in `project/itsup/spec/runtime-operations`.
 - **Unresolved residual.** The originally compromised container was never
   positively identified; the architecture *contains* the exfiltration rather than
   removing the implant. The threat is assumed still present.
@@ -200,6 +207,8 @@ complete.
 
 - [project/itsup/design/network-segmentation](network-segmentation.md)
 - [project/itsup/design/container-security-monitor](container-security-monitor.md)
+- [project/itsup/spec/runtime-operations](../spec/runtime-operations.md)
 - [project/itsup/adr/0002-block-reverse-dns-egress](../adr/0002-block-reverse-dns-egress.md)
+- [project/itsup/adr/0007-opensnitch-proc-monitor-on-arm64](../adr/0007-opensnitch-proc-monitor-on-arm64.md)
 - [project/itsup/spec/secrets-management](../spec/secrets-management.md)
 - [project/itsup/spec/api-surface](../spec/api-surface.md)

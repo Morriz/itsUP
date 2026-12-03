@@ -9,6 +9,7 @@ listed:
   - project/itsup/adr/0004-remove-the-test-corpus
   - project/itsup/adr/0005-dns-guard-is-defence-in-depth
   - project/itsup/adr/0006-gateway-resolver-runs-without-a-firewall-guard
+  - project/itsup/adr/0007-opensnitch-proc-monitor-on-arm64
   - project/itsup/design/artifact-generation
   - project/itsup/design/backup-restore
   - project/itsup/design/container-security-monitor
