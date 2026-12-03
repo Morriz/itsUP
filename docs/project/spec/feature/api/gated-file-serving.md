@@ -39,8 +39,8 @@ regenerations.
 The vendor contract the read half answers to is Little Snitch rule-group
 subscriptions: publication over HTTPS is mandatory, the subscriber owns the
 refresh interval, and the client specifies no content-type, disposition, or
-caching contract. The HTTP validators the response carries (`Content-Length`,
-`Last-Modified`, and `ETag`) come from Starlette's `FileResponse`.
+caching contract. Starlette's `FileResponse` emits the `Content-Length` response
+header along with the HTTP validators (`Last-Modified` and `ETag`).
 
 ## Use cases
 
