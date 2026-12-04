@@ -1,5 +1,5 @@
-#!/bin/bash
-set -e
+#!/usr/bin/env bash
+set -euo pipefail
 
 # Colors for output
 RED='\033[0;31m'
@@ -11,7 +11,9 @@ NC='\033[0m' # No Color
 # Refuse to run from a linked git worktree — this binds global state (the
 # ~/.local/bin/itsup symlink + editable install) to REPO_ROOT.
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck disable=SC2034 # read by sourced assert-canonical-checkout.sh
 GUARD_OP="make install"
+# shellcheck disable=SC1091 # resolved dynamically via REPO_ROOT
 . "${REPO_ROOT}/bin/lib/assert-canonical-checkout.sh"
 
 echo -e "${BLUE}🔍 Detecting platform...${NC}"
@@ -45,6 +47,89 @@ command_exists() {
 # command, so privileged commands inside them must omit sudo.
 is_container() {
     [ -f /.dockerenv ] || [ -n "${CONTAINER:-}" ]
+}
+
+# Run a command with sudo unless inside a container (root without sudo).
+run_privileged() {
+    if is_container; then
+        "$@"
+    else
+        sudo "$@"
+    fi
+}
+
+# Resolve the latest GitHub release tag via the web /releases/latest redirect.
+# Avoids api.github.com's unauthenticated rate limit (60 req/hr on shared CI IPs)
+# and avoids brittle text parsing of JSON payloads.
+resolve_github_release_tag() {
+    local repo="$1"
+    local latest_url="https://github.com/${repo}/releases/latest"
+    local effective_url
+    if ! effective_url="$(curl -fsSLI --proto '=https' --tlsv1.2 --retry 3 --retry-delay 2 -o /dev/null -w '%{url_effective}' "${latest_url}")"; then
+        echo -e "${RED}✗${NC} Failed to resolve latest release for ${repo} (${latest_url})" >&2
+        return 1
+    fi
+
+    local expected_prefix="https://github.com/${repo}/releases/tag/"
+    if [[ "${effective_url}" != "${expected_prefix}"* ]]; then
+        echo -e "${RED}✗${NC} Unexpected release redirect for ${repo}: ${effective_url}" >&2
+        return 1
+    fi
+
+    local tag="${effective_url#"${expected_prefix}"}"
+    tag="${tag%%[?#]*}"
+    tag="${tag%/}"
+
+    local tag_pattern='^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z-]+)*$'
+    if [[ ! "${tag}" =~ ${tag_pattern} ]]; then
+        echo -e "${RED}✗${NC} Invalid release tag for ${repo}: '${tag}' (from ${effective_url})" >&2
+        return 1
+    fi
+
+    printf '%s\n' "${tag}"
+}
+
+# Download and install sops-diff from the latest GitHub release for the given OS ("darwin" or "linux").
+install_sops_diff() {
+    local os_name="$1"
+    local tag
+    tag="$(resolve_github_release_tag "saltydogtechnology/sops-diff")"
+
+    local url="https://github.com/saltydogtechnology/sops-diff/releases/download/${tag}/sops-diff-${tag}-${os_name}-${ARCH_SOPS_DIFF}.tar.gz"
+    local tmp_dir
+    tmp_dir="$(mktemp -d)"
+
+    echo "  Downloading from: ${url}"
+    if ! curl -fsSL --proto '=https' --tlsv1.2 --retry 3 --retry-delay 2 -o "${tmp_dir}/sops-diff.tar.gz" "${url}"; then
+        rm -rf "${tmp_dir}"
+        echo -e "${RED}✗${NC} Failed to download sops-diff" >&2
+        echo "  URL: ${url}" >&2
+        return 1
+    fi
+
+    if ! tar -xzf "${tmp_dir}/sops-diff.tar.gz" -C "${tmp_dir}"; then
+        rm -rf "${tmp_dir}"
+        echo -e "${RED}✗${NC} Failed to extract sops-diff archive" >&2
+        return 1
+    fi
+
+    local bin_path="${tmp_dir}/sops-diff-${os_name}-${ARCH_SOPS_DIFF}"
+    if [ ! -f "${bin_path}" ]; then
+        rm -rf "${tmp_dir}"
+        echo -e "${RED}✗${NC} Expected binary not found in archive: sops-diff-${os_name}-${ARCH_SOPS_DIFF}" >&2
+        return 1
+    fi
+
+    if [ ! -d /usr/local/bin ] && ! run_privileged install -d /usr/local/bin; then
+        rm -rf "${tmp_dir}"
+        return 1
+    fi
+    if ! run_privileged install -m 0755 "${bin_path}" /usr/local/bin/sops-diff; then
+        rm -rf "${tmp_dir}"
+        return 1
+    fi
+    rm -rf "${tmp_dir}"
+    echo -e "${GREEN}✓${NC} sops-diff installed"
 }
 
 # Install dependencies based on platform
@@ -89,10 +174,7 @@ if [ "$PLATFORM" = "Mac" ]; then
     # sops-diff (for meaningful diffs)
     if ! command_exists sops-diff; then
         echo -e "${YELLOW}  ⬇️  Installing sops-diff...${NC}"
-        SOPS_DIFF_VERSION=$(curl -s https://api.github.com/repos/saltydogtechnology/sops-diff/releases/latest | grep tag_name | cut -d '"' -f 4)
-        curl -L "https://github.com/saltydogtechnology/sops-diff/releases/download/${SOPS_DIFF_VERSION}/sops-diff-${SOPS_DIFF_VERSION}-darwin-${ARCH_SOPS_DIFF}.tar.gz" | tar xz
-        sudo mv sops-diff-darwin-${ARCH_SOPS_DIFF} /usr/local/bin/sops-diff
-        echo -e "${GREEN}✓${NC} sops-diff installed"
+        install_sops_diff "darwin"
     else
         echo -e "${GREEN}✓${NC} sops-diff already installed"
     fi
@@ -123,7 +205,7 @@ elif [ "$PLATFORM" = "Linux" ]; then
     # SOPS
     if ! command_exists sops; then
         echo -e "${YELLOW}  ⬇️  Installing SOPS...${NC}"
-        SOPS_VERSION=$(curl -s https://api.github.com/repos/getsops/sops/releases/latest | grep tag_name | cut -d '"' -f 4 | cut -c 2-)
+        SOPS_TAG="$(resolve_github_release_tag "getsops/sops")"
 
         # Determine architecture for sops binary
         case "${ARCH}" in
@@ -133,18 +215,25 @@ elif [ "$PLATFORM" = "Linux" ]; then
             *)          SOPS_ARCH="amd64";;
         esac
 
-        if is_container; then SUDO=""; else SUDO="sudo"; fi
-
         # Download binary directly (more reliable than .deb for arm64)
-        SOPS_URL="https://github.com/getsops/sops/releases/download/v${SOPS_VERSION}/sops-v${SOPS_VERSION}.linux.${SOPS_ARCH}"
-        echo "  Downloading from: $SOPS_URL"
-        if wget -O /tmp/sops "$SOPS_URL"; then
-            $SUDO mv /tmp/sops /usr/local/bin/sops
-            $SUDO chmod +x /usr/local/bin/sops
+        SOPS_URL="https://github.com/getsops/sops/releases/download/${SOPS_TAG}/sops-${SOPS_TAG}.linux.${SOPS_ARCH}"
+        tmp_sops="$(mktemp)"
+        echo "  Downloading from: ${SOPS_URL}"
+        if curl -fsSL --proto '=https' --tlsv1.2 --retry 3 --retry-delay 2 -o "${tmp_sops}" "${SOPS_URL}"; then
+            if [ ! -d /usr/local/bin ] && ! run_privileged install -d /usr/local/bin; then
+                rm -f "${tmp_sops}"
+                exit 1
+            fi
+            if ! run_privileged install -m 0755 "${tmp_sops}" /usr/local/bin/sops; then
+                rm -f "${tmp_sops}"
+                exit 1
+            fi
+            rm -f "${tmp_sops}"
             echo -e "${GREEN}✓${NC} SOPS installed"
         else
-            echo -e "${RED}✗${NC} Failed to download SOPS"
-            echo "  URL: $SOPS_URL"
+            rm -f "${tmp_sops}"
+            echo -e "${RED}✗${NC} Failed to download SOPS" >&2
+            echo "  URL: ${SOPS_URL}" >&2
             exit 1
         fi
     else
@@ -154,11 +243,8 @@ elif [ "$PLATFORM" = "Linux" ]; then
     # age
     if ! command_exists age; then
         echo -e "${YELLOW}  ⬇️  Installing age...${NC}"
-
-        if is_container; then SUDO=""; else SUDO="sudo"; fi
-
-        $SUDO apt-get update
-        $SUDO apt-get install -y age
+        run_privileged apt-get update
+        run_privileged apt-get install -y age
         echo -e "${GREEN}✓${NC} age installed"
     else
         echo -e "${GREEN}✓${NC} age already installed"
@@ -167,13 +253,7 @@ elif [ "$PLATFORM" = "Linux" ]; then
     # sops-diff (for meaningful diffs)
     if ! command_exists sops-diff; then
         echo -e "${YELLOW}  ⬇️  Installing sops-diff...${NC}"
-
-        if is_container; then SUDO=""; else SUDO="sudo"; fi
-
-        SOPS_DIFF_VERSION=$(curl -s https://api.github.com/repos/saltydogtechnology/sops-diff/releases/latest | grep tag_name | cut -d '"' -f 4)
-        curl -L "https://github.com/saltydogtechnology/sops-diff/releases/download/${SOPS_DIFF_VERSION}/sops-diff-${SOPS_DIFF_VERSION}-linux-${ARCH_SOPS_DIFF}.tar.gz" | tar xz
-        $SUDO mv sops-diff-linux-${ARCH_SOPS_DIFF} /usr/local/bin/sops-diff
-        echo -e "${GREEN}✓${NC} sops-diff installed"
+        install_sops_diff "linux"
     else
         echo -e "${GREEN}✓${NC} sops-diff already installed"
     fi
@@ -215,7 +295,7 @@ LOCAL_BIN="${HOME}/.local/bin"
 mkdir -p "${LOCAL_BIN}"
 ln -sf "${REPO_ROOT}/.venv/bin/itsup" "${LOCAL_BIN}/itsup"
 echo -e "${GREEN}✓${NC} Linked global itsup: ${LOCAL_BIN}/itsup -> ${REPO_ROOT}/.venv/bin/itsup"
-if [[ ":$PATH:" != *":${LOCAL_BIN}:"* ]]; then
+if [[ ":${PATH:-}:" != *":${LOCAL_BIN}:"* ]]; then
     echo -e "${YELLOW}⚠${NC} ${LOCAL_BIN} is not on your PATH — add it to use the bare 'itsup':"
     echo "     export PATH=\"${LOCAL_BIN}:\$PATH\"   # add to your shell profile"
 fi
