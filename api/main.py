@@ -189,7 +189,6 @@ def _handle_itsup_update() -> None:
                 check=True,
             )
 
-            logger.info("Refreshing shell completions")
             # Subprocess is required: this process still runs pre-update code until
             # supervisor.restart(Unit.API), so completion generation must invoke the
             # newly synced generator and .venv/bin/itsup on disk.
