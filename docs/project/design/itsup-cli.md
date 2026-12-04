@@ -250,9 +250,7 @@ absolute `<repo>/.venv/bin/itsup` console-script.
   `make completions` (or `make install`) to generate them.
 - **Completion generation fails during install, `make completions`, or
   self-update.** `bin/generate-completions.sh` surfaces the error and exits
-  non-zero without replacing any previously usable completion scripts, because
-  each script is written to a temporary file and promoted only after both
-  succeed and are non-empty.
+  non-zero without replacing any previously usable completion scripts.
 <!-- /planned-change:pregenerate-shell-completions -->
 
 ## See Also
