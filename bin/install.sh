@@ -207,6 +207,9 @@ echo "Syncing Python environment with uv..."
 uv sync
 echo -e "${GREEN}✓${NC} Synced itsUP + dev deps via uv (minted .venv/bin/itsup)"
 
+"${REPO_ROOT}/bin/generate-completions.sh"
+echo -e "${GREEN}✓${NC} Generated shell completions (.venv/share/itsup/completions/)"
+
 # Expose a global `itsup` on the user's PATH: ~/.local/bin/itsup -> the repo's
 # console-script. The target is cwd-independent (venv shebang + root() resolution),
 # so the bare `itsup` works from any directory. Runtime callers (systemd/launchd)

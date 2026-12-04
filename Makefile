@@ -1,4 +1,4 @@
-.PHONY: help install install-runtime uninstall-runtime restart status lint format smoke clean
+.PHONY: help install completions install-runtime uninstall-runtime restart status lint format smoke clean
 
 help: ## Show this help message
 	@echo 'Usage: make [target]'
@@ -10,6 +10,9 @@ help: ## Show this help message
 
 install: ## Install dependencies only (system tools, Python venv, git hooks) — never starts the runtime
 	@./bin/install.sh
+
+completions: ## Generate shell completion scripts for bash and zsh
+	@./bin/generate-completions.sh
 
 install-runtime: ## Make this host a live deployment: install host integration (systemd/launchd) and start the stack
 	@test -x .venv/bin/itsup || { echo "Run 'make install' first — no .venv/bin/itsup found"; exit 1; }
