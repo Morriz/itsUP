@@ -126,14 +126,20 @@ inside an ephemeral `ubuntu:24.04` container (matching `ubuntu-latest` in
 `.github/workflows/test.yml`):
 
 ```bash
-git archive <HEAD> | docker run --rm -i -e CONTAINER=1 ubuntu:24.04 bash -euo pipefail -c '
-  apt-get update -qq && apt-get install -y -qq --no-install-recommends ca-certificates curl wget git make tar gzip xz-utils python3 &&
+git archive <HEAD> | docker run --rm -i -e CONTAINER=1 -e DEBIAN_FRONTEND=noninteractive ubuntu:24.04 bash -euo pipefail -c '
+  apt-get update -qq && apt-get install -y -qq --no-install-recommends ca-certificates curl wget git make tar gzip xz-utils python3 python3-dev build-essential &&
   curl -LsSf https://astral.sh/uv/install.sh | sh &&
   export PATH="$HOME/.local/bin:$PATH" &&
   mkdir -p /tmp/itsup && tar -x -C /tmp/itsup &&
   cd /tmp/itsup && git init -q && make install && make smoke
 '
 ```
+
+- `build-essential` and `python3-dev` provide the C toolchain and Python headers
+  required by `uv sync` to build locked source distributions (`netifaces` in
+  `uv.lock`); `DEBIAN_FRONTEND=noninteractive` keeps `apt-get` non-interactive
+  for both prerequisite installation and `bin/install.sh`'s `age` package
+  install.
 
 - **Adversarial perturbation runs (`project/itsup/policy/reliability-checklist`):**
   Inside the same disposable `ubuntu:24.04` container holding the
