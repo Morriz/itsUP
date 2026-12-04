@@ -114,11 +114,22 @@ API-key endpoints.
 
 ### Self-update (`project == "itsUP"`)
 
+<!-- planned-change:pregenerate-shell-completions -->
 `GET /update-upstream/itsUP` triggers `_handle_itsup_update` (`:39-66`): in
 `PYTHON_ENV=production` it **`git fetch origin main` + `git reset --hard
 origin/main`** (destructive — discards local changes to the itsUP checkout),
 then redeploys DNS + proxy stacks (`smart_deploy`) and `.venv/bin/itsup apply` (all
 projects), then restarts the API. This is the unattended self-update path.
+<!-- change:pregenerate-shell-completions -->
+`GET /update-upstream/itsUP` triggers `_handle_itsup_update` (`api/main.py`): in
+`PYTHON_ENV=production` it **`git fetch origin main` + `git reset --hard
+origin/main`** (destructive — discards local changes to the itsUP checkout),
+runs `uv sync --no-dev` and `bin/generate-completions.sh` to refresh the
+console-script and pre-generated shell completion scripts
+(`project/itsup/design/itsup-cli`), checks systemd-unit drift, then redeploys
+DNS + proxy stacks (`smart_deploy`) and `.venv/bin/itsup apply` (all projects),
+then restarts the API. This is the unattended self-update path.
+<!-- /planned-change:pregenerate-shell-completions -->
 
 After the dependency sync — on Linux only, where the container host runs — the
 self-update **detects** whether the delivery left the host's installed systemd
