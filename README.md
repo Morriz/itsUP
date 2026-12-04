@@ -198,7 +198,7 @@ See [itsup-projects](https://github.com/Morriz/itsUP-projects) for all the apps 
 
 The `itsup` CLI is the main interface for managing your infrastructure. It provides smart change detection and zero-downtime deployments.
 
-**Invoking it** — `make install` puts a global `itsup` on your PATH (`~/.local/bin/itsup` → the repo's venv console-script), so `itsup <cmd>` runs from any directory with no sourcing and always operates on its own repo. Tab-completion is opt-in (bash + zsh): add `source /path/to/itsUP/bin/itsup-completion.sh` to your shell rc — `make install` never edits your dotfiles. The examples below use the bare `itsup`.
+**Invoking it** — `make install` puts a global `itsup` on your PATH (`~/.local/bin/itsup` → the repo's venv console-script), so `itsup <cmd>` runs from any directory with no sourcing and always operates on its own repo. Tab-completion is opt-in (bash 4.4+ and zsh): add `source /path/to/itsUP/bin/itsup-completion.sh` to your shell rc — `make install` pre-generates the completion scripts so terminal startup loads them without invoking `itsup` (and never edits your dotfiles); run `make completions` to refresh them after a manual `uv sync`. The examples below use the bare `itsup`.
 
 **Main commands:**
 
@@ -331,6 +331,7 @@ A minimal Makefile focused on development workflow. Run `make help` to see all a
 
 ```bash
 make install           # Install dependencies only (system tools, Python venv, git hooks)
+make completions       # Generate shell completion scripts for bash and zsh
 make install-runtime   # Make this host a live deployment: host integration + start the stack
 make uninstall-runtime # Decommission this host: stop the stack + remove host integration
 make lint              # Run linter
@@ -438,13 +439,13 @@ make install            # dependencies only — safe on any dev box
 make install-runtime    # only on the container host — go live
 ```
 
-**`make install`** installs the language deps via `uv sync` (creates `.venv`, installs from the committed `uv.lock`, mints the `.venv/bin/itsup` console-script, and prunes the venv to the lock), and links it onto your PATH as `~/.local/bin/itsup` so the bare `itsup` works from any directory. It never installs host integration and never starts the stack, so it is safe to run on any dev box and re-run anytime.
+**`make install`** installs the language deps via `uv sync` (creates `.venv`, installs from the committed `uv.lock`, mints the `.venv/bin/itsup` console-script, and prunes the venv to the lock), pre-generates bash and zsh shell completion scripts into `.venv/share/itsup/completions/`, and links the CLI onto your PATH as `~/.local/bin/itsup` so the bare `itsup` works from any directory. It never installs host integration and never starts the stack, so it is safe to run on any dev box and re-run anytime.
 
 **`make install-runtime`** turns the **container host** into a live deployment (run it after `make install`). It installs the host integration: launchd agents on macOS (`~/Library/LaunchAgents/ai.itsup.*.plist`), systemd units on Linux (`/etc/systemd/system/itsup-*.service` + timers). These invoke the absolute `<repo>/.venv/bin/itsup` with `ITSUP_ROOT` set to bring the stack up at load, plus nightly apply (03:00), nightly backup (05:00), and a 5-minute healthcheck. Linux hosts additionally get the public-DNS fallback (via systemd-resolved or resolvconf); the installer refuses to proceed while a conflicting host `dnsmasq` is installed.
 
 **`make uninstall-runtime`** is the inverse: it disables the timers/agents, tears the whole stack down through the CLI's own primitives (`itsup down --clean` + `itsup monitor clear-iptables`) so no container, host process, or monitor firewall rule is left behind, then removes the host integration. It deliberately preserves Docker volumes/data, shared system packages, host DNS fallback state, and the dependency layer (`.venv`).
 
-After install, run the bare `itsup <cmd>` from any directory (via `~/.local/bin/itsup`); tab-completion is opt-in — `source /path/to/itsUP/bin/itsup-completion.sh` from your shell rc.
+After install, run the bare `itsup <cmd>` from any directory (via `~/.local/bin/itsup`); tab-completion is opt-in — `source /path/to/itsUP/bin/itsup-completion.sh` from your shell rc. Run `make completions` to refresh the generated completion scripts after a manual `uv sync`.
 
 If you prefer to run only the CLI bootstrap, the `itsup init` command will:
 
