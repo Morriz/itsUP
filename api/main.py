@@ -189,6 +189,17 @@ def _handle_itsup_update() -> None:
                 check=True,
             )
 
+            logger.info("Refreshing shell completions")
+            # Subprocess is required: this process still runs pre-update code until
+            # supervisor.restart(Unit.API), so completion generation must invoke the
+            # newly synced generator and .venv/bin/itsup on disk.
+            subprocess.run(
+                [str(root() / "bin" / "generate-completions.sh")],
+                cwd=str(root()),
+                env=env,
+                check=True,
+            )
+
             _check_and_alert_unit_drift(env)
 
         # Deploy infrastructure stacks with smart rollout
